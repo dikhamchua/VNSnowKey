@@ -154,12 +154,13 @@ Config Config::createDefault() {
     bitwarden.mode = AppMode::Excluded;
     cfg.appProfiles.push_back(bitwarden);
 
-    // 2. Browsers: autocompleteFix = true (using atomic KEY_DELETE to cancel inline autocomplete suggestions
-    //    without inserting spaces or dropping characters in Omnibox/URL search bars or web text inputs).
-    for (const char* browser : {"firefox", "chromium", "google-chrome", "brave", "vivaldi", "microsoft-edge", "opera"}) {
+    // 2. Browsers: autocompleteFix = true + 1200us pacing so GTK/Wayland/Mutter/XWayland browsers
+    //    never coalesce autocomplete-cancel keys (KEY_DELETE / Space+Backspace) with subsequent Backspaces.
+    for (const char* browser : {"firefox", "chromium", "google-chrome", "brave", "vivaldi", "microsoft-edge", "opera", "epiphany"}) {
         AppProfile prof;
         prof.appClass = browser;
         prof.mode = AppMode::Default;
+        prof.delayUs = 1200;
         prof.autocompleteFix = true;
         cfg.appProfiles.push_back(prof);
     }
@@ -619,6 +620,20 @@ Config Config::fromToml(std::string_view tomlText) {
     if (parsedConfigVersion < 5) {
         if (cfg.defaultDelayUs == 1200) {
             cfg.defaultDelayUs = 0;
+        }
+    }
+    if (parsedConfigVersion < 6) {
+        auto isDefaultBrowser = [](const std::string& cls) {
+            for (const char* b : {"firefox", "chromium", "google-chrome", "brave", "vivaldi", "microsoft-edge", "opera", "epiphany"}) {
+                if (cls == b) return true;
+            }
+            return false;
+        };
+        for (auto& prof : cfg.appProfiles) {
+            if (isDefaultBrowser(prof.appClass) && prof.mode == AppMode::Default &&
+                !prof.useCustomOutputMethod && prof.delayUs == 0) {
+                prof.delayUs = 1200;
+            }
         }
     }
     if (parsedConfigVersion < kCurrentConfigVersion) {

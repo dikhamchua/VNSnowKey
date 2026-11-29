@@ -903,8 +903,15 @@ int main(int argc, char* argv[]) {
     const AppProfile* defFf = defCfg.findProfileForApp("org.mozilla.firefox");
     const AppProfile* defBrave = defCfg.findProfileForApp("brave-browser");
     EXPECT_BOOL_EQ(defCfg.defaultDelayUs == 0, true);
-    EXPECT_BOOL_EQ(defFf != nullptr && defFf->autocompleteFix, true);
-    EXPECT_BOOL_EQ(defBrave != nullptr && defBrave->autocompleteFix, true);
+    EXPECT_BOOL_EQ(defFf != nullptr && defFf->autocompleteFix && defFf->delayUs == 1200, true);
+    EXPECT_BOOL_EQ(defBrave != nullptr && defBrave->autocompleteFix && defBrave->delayUs == 1200, true);
+    Config v5Cfg = Config::fromToml(
+        "[general]\nconfig_version = 5\n"
+        "[[app_profiles]]\napp_class = \"firefox\"\nmode = \"default\"\ndelay_us = 0\nautocomplete_fix = true\n");
+    const AppProfile* v5Ff = v5Cfg.findProfileForApp("firefox");
+    EXPECT_BOOL_EQ(v5Cfg.configVersion == Config::kCurrentConfigVersion &&
+                       v5Ff != nullptr && v5Ff->delayUs == 1200,
+                   true);
 
     // 8. Test switching Input Method to VNI via CLI D-Bus
     runCmd("./build/vnsnowkey ctl im VNI");

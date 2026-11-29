@@ -1069,14 +1069,15 @@ bool EvdevCapture::effectiveCompositorCapsLock() const {
 }
 
 AutocompleteFixMode EvdevCapture::resolveAutocompleteFixModeLocked(bool autocompleteFix) const {
-    if (!autocompleteFix) {
+    const bool unknownAppFocus = activeAppClass_.empty();
+    if (!autocompleteFix && !unknownAppFocus) {
         return AutocompleteFixMode::None;
     }
     if (processor_.cursorInWord() < processor_.currentDisplayedWord().size() ||
         processor_.hasRightContext()) {
         return AutocompleteFixMode::None;
     }
-    if (imContextValid_ && imHasSelection_) {
+    if (autocompleteFix && imContextValid_ && imHasSelection_) {
         return AutocompleteFixMode::KeyDelete;
     }
     if (editLocation_ == EditLocation::MidText) {
@@ -1085,7 +1086,7 @@ AutocompleteFixMode EvdevCapture::resolveAutocompleteFixModeLocked(bool autocomp
     if (imContextValid_ && !imIsUrlBar_ && imHasTextAfterCursor_) {
         return AutocompleteFixMode::None;
     }
-    if (editLocation_ == EditLocation::PostClickFirstWord) {
+    if (unknownAppFocus || editLocation_ == EditLocation::PostClickFirstWord) {
         return AutocompleteFixMode::SpaceBackspace;
     }
     return AutocompleteFixMode::KeyDelete;
@@ -1388,12 +1389,16 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
     } else if (!activeAppClass_.empty()) {
         std::string lowerApp = activeAppClass_;
         for (char& c : lowerApp) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        for (const char* b : {"firefox", "chrome", "chromium", "brave", "vivaldi", "edge", "opera", "zen", "waterfox", "librewolf", "tor-browser"}) {
+        for (const char* b : {"firefox", "chrome", "chromium", "brave", "vivaldi", "edge", "opera", "zen", "waterfox", "librewolf", "tor-browser", "epiphany"}) {
             if (lowerApp.find(b) != std::string::npos) {
                 autocompleteFix = true;
                 break;
             }
         }
+    }
+    if ((autocompleteFix || activeAppClass_.empty()) && delayUs <= 0 &&
+        (outMethod == OutputMethod::XkbKeymap || outMethod == OutputMethod::CtrlShiftU)) {
+        delayUs = 1200;
     }
 
     const bool isGameMode = (appProf && appProf->mode == AppMode::GameMode);

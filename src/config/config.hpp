@@ -69,7 +69,7 @@ struct ShortcutConfig {
 };
 
 struct Config {
-    static constexpr int kCurrentConfigVersion = 5;
+    static constexpr int kCurrentConfigVersion = 6;
 
     // [general]
     int configVersion = kCurrentConfigVersion;

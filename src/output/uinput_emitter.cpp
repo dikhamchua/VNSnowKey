@@ -561,21 +561,38 @@ void UinputEmitter::emitDiff(
         appendSyn(batch);
     }
 
+    const int effectiveDelayUs =
+        (autocompleteFixMode != AutocompleteFixMode::None && backspaces > 0 && delayUs < 1200)
+            ? 1200
+            : delayUs;
+
     // Browser URL bar inline-autocomplete workaround:
     // - KeyDelete: used when selection or end-of-line is confirmed; deletes highlighted selection cleanly.
     // - SpaceBackspace: used right after mouse click when it is ambiguous whether cursor landed in an
     //   autocompleting URL/search bar or before existing text; Space replaces any selected suffix without
     //   deleting unselected trailing characters, then Backspace removes that Space cleanly.
+    // Flushing the cancel key and pausing briefly lets Mutter/GTK3/Firefox Wayland commit selection
+    // removal before Backspaces + replacement text arrive.
     if (autocompleteFixMode == AutocompleteFixMode::KeyDelete && backspaces > 0) {
         appendKey(batch, KEY_DELETE, 1);
         appendSyn(batch);
         appendKey(batch, KEY_DELETE, 0);
         appendSyn(batch);
+        flushBatch(batch, effectiveDelayUs);
+        batch.clear();
+        if (!isCustomFd_) {
+            std::this_thread::sleep_for(std::chrono::microseconds(2000));
+        }
     } else if (autocompleteFixMode == AutocompleteFixMode::SpaceBackspace && backspaces > 0) {
         appendKey(batch, KEY_SPACE, 1);
         appendSyn(batch);
         appendKey(batch, KEY_SPACE, 0);
         appendSyn(batch);
+        flushBatch(batch, effectiveDelayUs);
+        batch.clear();
+        if (!isCustomFd_) {
+            std::this_thread::sleep_for(std::chrono::microseconds(2000));
+        }
         appendKey(batch, KEY_BACKSPACE, 1);
         appendSyn(batch);
         appendKey(batch, KEY_BACKSPACE, 0);
@@ -591,16 +608,16 @@ void UinputEmitter::emitDiff(
 
     switch (method) {
         case OutputMethod::XkbKeymap:
-            emitViaXkbKeymap(batch, textToEmit, delayUs, compositorCapsLock);
+            emitViaXkbKeymap(batch, textToEmit, effectiveDelayUs, compositorCapsLock);
             break;
         case OutputMethod::CtrlShiftU:
-            emitViaCtrlShiftU(batch, textToEmit, delayUs, compositorCapsLock);
+            emitViaCtrlShiftU(batch, textToEmit, effectiveDelayUs, compositorCapsLock);
             break;
         case OutputMethod::ClipboardCtrlV:
-            emitViaClipboard(batch, utf8ToEmit, false, delayUs, clipboardRestoreDelayMs);
+            emitViaClipboard(batch, utf8ToEmit, false, effectiveDelayUs, clipboardRestoreDelayMs);
             break;
         case OutputMethod::ClipboardCtrlShiftV:
-            emitViaClipboard(batch, utf8ToEmit, true, delayUs, clipboardRestoreDelayMs);
+            emitViaClipboard(batch, utf8ToEmit, true, effectiveDelayUs, clipboardRestoreDelayMs);
             break;
     }
 }

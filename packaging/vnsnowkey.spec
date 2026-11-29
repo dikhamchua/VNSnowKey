@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           vnsnowkey
-Version:        2.0.1
+Version:        2.0.2
 Release:        1
 Summary:        Vietnamese Input Method for Linux Wayland and X11
 
@@ -129,6 +129,10 @@ echo "       - KDE Plasma:    System Settings -> Keyboard -> Virtual Keyboard ->
 %{_datadir}/icons/hicolor/scalable/status/vnsnowkey-en-symbolic.svg
 
 %changelog
+* Sun Nov 29 2026 VNSnowKey Contributors <vnsnowkey@localhost> - 2.0.2-1
+- Default browser profiles to 1200us frame pacing (v5->v6 migration) and add 2ms selection-cancel flush separation for Fedora/Ubuntu GNOME Wayland Firefox/Chromium search bars.
+- Support SpaceBackspace fallback when activeAppClass is empty (e.g. GNOME Wayland prior to relogin).
+
 * Sun Nov 29 2026 VNSnowKey Contributors <vnsnowkey@localhost> - 2.0.1-1
 - Prevent KEY_DELETE mid-sentence character loss when editing Vietnamese text in browsers while preserving URL bar inline autocomplete cancellation.
 - Integrate Wayland Text-Input surrounding_text and content_type signals via vnsnowkey-im.

@@ -118,7 +118,13 @@ private:
     void resyncDeviceModifiersLocked(int fd, bool emitReleasedToUinput);
     void resyncStuckModifiersBeforeKeyLocked();
     bool effectiveCompositorCapsLock() const;
-    bool shouldUseAutocompleteFixLocked(bool autocompleteFix) const;
+    AutocompleteFixMode resolveAutocompleteFixModeLocked(bool autocompleteFix) const;
+
+    enum class EditLocation : uint8_t {
+        FreshEnd = 0,
+        PostClickFirstWord = 1,
+        MidText = 2,
+    };
 
     struct OutputTask {
         enum class Type : uint8_t {
@@ -137,7 +143,7 @@ private:
         std::string encodedToEmit;
         OutputMethod method = OutputMethod::XkbKeymap;
         int delayUs = 0;
-        bool autocompleteFix = false;
+        AutocompleteFixMode autocompleteFixMode = AutocompleteFixMode::None;
         int clipboardRestoreDelayMs = 45;
         bool compositorCapsLock = false;
     };
@@ -154,7 +160,7 @@ private:
         std::string encodedToEmit,
         OutputMethod method,
         int delayUs,
-        bool autocompleteFix,
+        AutocompleteFixMode autocompleteFixMode,
         int clipboardRestoreDelayMs,
         bool compositorCapsLock);
     void enqueueCancelSuperTap();
@@ -167,7 +173,7 @@ private:
     Config config_;
     std::string activeAppClass_;
     bool activeIsPasswordDialog_ = false;
-    bool midTextEditing_ = false;
+    EditLocation editLocation_ = EditLocation::FreshEnd;
     bool imContextValid_ = false;
     bool imHasSelection_ = false;
     bool imHasTextAfterCursor_ = false;

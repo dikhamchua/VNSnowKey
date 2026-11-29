@@ -481,7 +481,7 @@ void EvdevCapture::notifyFocusChanged(const std::string& appClass, bool isPasswo
         if (config_.resetOnFocusChange) {
             processor_.reset();
         }
-        midTextEditing_ = false;
+        editLocation_ = EditLocation::FreshEnd;
         imContextValid_ = false;
         imHasSelection_ = false;
         imHasTextAfterCursor_ = false;
@@ -711,10 +711,11 @@ void EvdevCapture::handleMouseEvent(const input_event& ev) {
             armedModMask_ = 0;
         }
         if (ev.code == BTN_LEFT || ev.code == BTN_RIGHT || ev.code == BTN_MIDDLE) {
-            // Clicking with mouse may land inside existing text (no URL inline-autocomplete highlight);
-            // block blind KEY_DELETE and discard any pre-click IM context until an explicit end/address-bar
-            // action or a fresh live surrounding-text update confirms selection/end-of-field.
-            midTextEditing_ = true;
+            // Right/middle click opens context menu or pastes text (mid-text), while left click may
+            // focus an autocompleting URL/search bar OR land mid-sentence: use PostClickFirstWord for
+            // left click so the first word can clear inline autocomplete via Space+Backspace safely
+            // without ever deleting trailing characters via KEY_DELETE.
+            editLocation_ = (ev.code == BTN_LEFT) ? EditLocation::PostClickFirstWord : EditLocation::MidText;
             imContextValid_ = false;
             imHasSelection_ = false;
             imHasTextAfterCursor_ = false;
@@ -831,7 +832,7 @@ void EvdevCapture::outputLoop() {
                     task.encodedToEmit,
                     task.method,
                     task.delayUs,
-                    task.autocompleteFix,
+                    task.autocompleteFixMode,
                     task.clipboardRestoreDelayMs,
                     task.compositorCapsLock);
                 break;
@@ -880,7 +881,7 @@ void EvdevCapture::enqueueOutput(OutputTask task) {
                 task.encodedToEmit,
                 task.method,
                 task.delayUs,
-                task.autocompleteFix,
+                task.autocompleteFixMode,
                 task.clipboardRestoreDelayMs,
                 task.compositorCapsLock);
             break;
@@ -915,7 +916,7 @@ void EvdevCapture::enqueueEmitDiff(
     std::string encodedToEmit,
     OutputMethod method,
     int delayUs,
-    bool autocompleteFix,
+    AutocompleteFixMode autocompleteFixMode,
     int clipboardRestoreDelayMs,
     bool compositorCapsLock) {
     OutputTask task;
@@ -925,7 +926,7 @@ void EvdevCapture::enqueueEmitDiff(
     task.encodedToEmit = std::move(encodedToEmit);
     task.method = method;
     task.delayUs = delayUs;
-    task.autocompleteFix = autocompleteFix;
+    task.autocompleteFixMode = autocompleteFixMode;
     task.clipboardRestoreDelayMs = clipboardRestoreDelayMs;
     task.compositorCapsLock = compositorCapsLock;
     enqueueOutput(std::move(task));
@@ -1067,24 +1068,27 @@ bool EvdevCapture::effectiveCompositorCapsLock() const {
     return capsLockOn_;
 }
 
-bool EvdevCapture::shouldUseAutocompleteFixLocked(bool autocompleteFix) const {
+AutocompleteFixMode EvdevCapture::resolveAutocompleteFixModeLocked(bool autocompleteFix) const {
     if (!autocompleteFix) {
-        return false;
+        return AutocompleteFixMode::None;
     }
     if (processor_.cursorInWord() < processor_.currentDisplayedWord().size() ||
         processor_.hasRightContext()) {
-        return false;
+        return AutocompleteFixMode::None;
     }
-    if (imContextValid_) {
-        if (imHasSelection_) {
-            return true;
-        }
-        if (imHasTextAfterCursor_) {
-            return false;
-        }
-        return true;
+    if (imContextValid_ && imHasSelection_) {
+        return AutocompleteFixMode::KeyDelete;
     }
-    return !midTextEditing_;
+    if (editLocation_ == EditLocation::MidText) {
+        return AutocompleteFixMode::None;
+    }
+    if (imContextValid_ && !imIsUrlBar_ && imHasTextAfterCursor_) {
+        return AutocompleteFixMode::None;
+    }
+    if (editLocation_ == EditLocation::PostClickFirstWord) {
+        return AutocompleteFixMode::SpaceBackspace;
+    }
+    return AutocompleteFixMode::KeyDelete;
 }
 
 void EvdevCapture::resetInputTrackingState() {
@@ -1137,7 +1141,7 @@ bool EvdevCapture::triggerModifierOnlyHotkey(uint8_t modMask) {
         auto diff = processor_.restoreCurrentWord();
         if (diff.wasTransformed) {
             enqueueEmitDiff(diff.backspaces, diff.textToEmit, diff.encodedToEmit,
-                            config_.defaultOutputMethod, config_.defaultDelayUs, false,
+                            config_.defaultOutputMethod, config_.defaultDelayUs, AutocompleteFixMode::None,
                             config_.clipboardRestoreDelayMs, effectiveCompositorCapsLock());
             return true;
         }
@@ -1192,7 +1196,7 @@ bool EvdevCapture::triggerKeyHotkey(uint16_t code, uint8_t currentMods) {
             swallowedKeys_.set(code, true);
             releaseHeldModifiersOnUinput();
             enqueueEmitDiff(diff.backspaces, diff.textToEmit, diff.encodedToEmit,
-                            config_.defaultOutputMethod, config_.defaultDelayUs, false,
+                            config_.defaultOutputMethod, config_.defaultDelayUs, AutocompleteFixMode::None,
                             config_.clipboardRestoreDelayMs, effectiveCompositorCapsLock());
             return true;
         }
@@ -1353,10 +1357,10 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
         if ((anyCtrl && !anyAlt && !anyMeta &&
              (code == KEY_L || code == KEY_T || code == KEY_K || code == KEY_N || code == KEY_A || code == KEY_END)) ||
             (anyAlt && !anyCtrl && !anyMeta && code == KEY_D)) {
-            midTextEditing_ = false;
+            editLocation_ = EditLocation::FreshEnd;
             imContextValid_ = false;
         } else if (code == KEY_LEFT || code == KEY_UP || code == KEY_HOME || code == KEY_PAGEUP || code == KEY_DOWN) {
-            midTextEditing_ = true;
+            editLocation_ = EditLocation::MidText;
             imContextValid_ = false;
         }
         forwardedKeys_.set(code, true);
@@ -1446,11 +1450,13 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
         const bool hadRightBeforeBksp =
             processor_.hasRightContext() || (processor_.cursorInWord() < processor_.currentDisplayedWord().size());
         auto diff = processor_.processBackspace();
-        const bool effectiveAutocompleteFix = !hadRightBeforeBksp && shouldUseAutocompleteFixLocked(autocompleteFix);
+        const AutocompleteFixMode fixMode = hadRightBeforeBksp
+                                                ? AutocompleteFixMode::None
+                                                : resolveAutocompleteFixModeLocked(autocompleteFix);
         if (diff.passThrough) {
-            if (effectiveAutocompleteFix && hadBufferedWord) {
-                enqueueEmitDiff(1, U"", "", outMethod, delayUs, true, config_.clipboardRestoreDelayMs, compLock);
-            } else if (!hadBufferedWord && !hadHistory && !effectiveAutocompleteFix && !anyShift) {
+            if (fixMode != AutocompleteFixMode::None && hadBufferedWord) {
+                enqueueEmitDiff(1, U"", "", outMethod, delayUs, fixMode, config_.clipboardRestoreDelayMs, compLock);
+            } else if (!hadBufferedWord && !hadHistory && fixMode == AutocompleteFixMode::None && !anyShift) {
                 // Buffer is empty: preserve native press/repeat/release lifecycle so compositor
                 // key repeat & press duration behave identically to a physical keyboard.
                 if (value == 2 && !forwardedKeys_.test(KEY_BACKSPACE)) {
@@ -1462,13 +1468,13 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
                 }
             } else if (anyShift) {
                 // Temporarily release Shift during fast uppercase rollover so Backspace isn't swallowed as Shift+Bksp
-                enqueueEmitDiff(1, U"", "", outMethod, delayUs, effectiveAutocompleteFix, config_.clipboardRestoreDelayMs, compLock);
+                enqueueEmitDiff(1, U"", "", outMethod, delayUs, fixMode, config_.clipboardRestoreDelayMs, compLock);
             } else {
                 enqueuePassTap(KEY_BACKSPACE, tapHoldUs);
             }
         } else {
             enqueueEmitDiff(diff.backspaces, diff.textToEmit, diff.encodedToEmit,
-                            outMethod, delayUs, effectiveAutocompleteFix, config_.clipboardRestoreDelayMs, compLock);
+                            outMethod, delayUs, fixMode, config_.clipboardRestoreDelayMs, compLock);
         }
         return;
     }
@@ -1485,13 +1491,13 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
             } else if (onGameChatKey_) {
                 onGameChatKey_(true);
             }
-            midTextEditing_ = false;
+            editLocation_ = EditLocation::FreshEnd;
             imContextValid_ = false;
         } else if (isHardLineOrFieldEnd) {
             // Enter/Tab/Esc/Insert ALWAYS finish the current line/field regardless of resetOnNavigationKeys or autocompleteFix.
             processor_.reset();
             if (code != KEY_INSERT) {
-                midTextEditing_ = false;
+                editLocation_ = EditLocation::FreshEnd;
                 imContextValid_ = false;
             }
         } else if (!anyShift && (code == KEY_LEFT || code == KEY_RIGHT || code == KEY_DELETE)) {
@@ -1501,7 +1507,7 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
                     !processor_.hasUndoableHistory() && processor_.cursorInWord() == 0;
                 processor_.moveCursorLeft();
                 if (atTrackedStart) {
-                    midTextEditing_ = true;
+                    editLocation_ = EditLocation::MidText;
                 }
             } else if (code == KEY_RIGHT) {
                 processor_.moveCursorRight();
@@ -1510,12 +1516,12 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
             }
         } else {
             if (code == KEY_END && !anyShift) {
-                midTextEditing_ = false;
+                editLocation_ = EditLocation::FreshEnd;
                 imContextValid_ = false;
             } else if (code == KEY_UP || code == KEY_DOWN || code == KEY_HOME ||
                        code == KEY_PAGEUP || code == KEY_PAGEDOWN ||
                        (anyShift && (code == KEY_LEFT || code == KEY_HOME || code == KEY_UP))) {
-                midTextEditing_ = true;
+                editLocation_ = EditLocation::MidText;
                 imContextValid_ = false;
             }
             if (config_.resetOnNavigationKeys || anyShift) {
@@ -1531,7 +1537,7 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
     char32_t ch = keycodeToPrintable(code, anyShift, capsLockOn_);
     if (ch == 0) {
         if (code == KEY_F6 && !anyShift) {
-            midTextEditing_ = false;
+            editLocation_ = EditLocation::FreshEnd;
             imContextValid_ = false;
         }
         forwardedKeys_.set(code, true);
@@ -1553,16 +1559,19 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
         if (isAsciiAlpha && compLock != capsLockOn_) {
             std::u32string singleChar(1, ch);
             enqueueEmitDiff(0, singleChar, std::string(1, static_cast<char>(ch)),
-                            outMethod, delayUs, false, config_.clipboardRestoreDelayMs, compLock);
+                            outMethod, delayUs, AutocompleteFixMode::None, config_.clipboardRestoreDelayMs, compLock);
         } else {
             // Emit as an atomic tap with micro-hold pacing so N-key rollover and fast bursts never drop or
             // coalesce zero-duration characters ahead of subsequent Backspaces.
             enqueuePassTap(code, tapHoldUs);
         }
     } else {
-        const bool effectiveAutocompleteFix = shouldUseAutocompleteFixLocked(autocompleteFix);
+        const AutocompleteFixMode fixMode = resolveAutocompleteFixModeLocked(autocompleteFix);
         enqueueEmitDiff(diff.backspaces, diff.textToEmit, diff.encodedToEmit,
-                        outMethod, delayUs, effectiveAutocompleteFix, config_.clipboardRestoreDelayMs, compLock);
+                        outMethod, delayUs, fixMode, config_.clipboardRestoreDelayMs, compLock);
+    }
+    if (ch == U' ' && editLocation_ == EditLocation::PostClickFirstWord) {
+        editLocation_ = EditLocation::MidText;
     }
 }
 

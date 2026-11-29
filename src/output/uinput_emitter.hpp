@@ -20,6 +20,12 @@
 
 namespace vnsnowkey {
 
+enum class AutocompleteFixMode : uint8_t {
+    None = 0,
+    KeyDelete = 1,
+    SpaceBackspace = 2,
+};
+
 class UinputEmitter {
 public:
     using ClipboardGetFn = std::function<std::string()>;
@@ -53,11 +59,31 @@ public:
         int backspaces,
         std::u32string_view textToEmit,
         std::string_view utf8ToEmit,
+        OutputMethod method,
+        int delayUs,
+        AutocompleteFixMode autocompleteFixMode,
+        int clipboardRestoreDelayMs = 45,
+        bool compositorCapsLock = false);
+
+    void emitDiff(
+        int backspaces,
+        std::u32string_view textToEmit,
+        std::string_view utf8ToEmit,
         OutputMethod method = OutputMethod::XkbKeymap,
         int delayUs = 0,
         bool autocompleteFix = false,
         int clipboardRestoreDelayMs = 45,
-        bool compositorCapsLock = false);
+        bool compositorCapsLock = false) {
+        emitDiff(
+            backspaces,
+            textToEmit,
+            utf8ToEmit,
+            method,
+            delayUs,
+            autocompleteFix ? AutocompleteFixMode::KeyDelete : AutocompleteFixMode::None,
+            clipboardRestoreDelayMs,
+            compositorCapsLock);
+    }
 
     // Emit an inert modifier tap (KEY_ISO) to cancel single-modifier launcher triggers (e.g. Kickoff/Overview)
     void emitCancelSuperTap();

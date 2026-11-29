@@ -1348,15 +1348,15 @@ int main(int argc, char* argv[]) {
         typePhysicalString("tooi ");
         EXPECT_STR_EQ(u32ToUtf8(screen.text), "xin tôi chào");
 
-        // 8b-10b. Mouse click in browser: "xin chaof" -> click before "chaof" -> insert "raatj " (or "tooi ") => "xin tôi chào"
+        // 8b-10b. Mouse click in browser: "xin chaof" -> click before "chaof" -> insert multi-word "tooi raatj " => "xin tôi rất chào"
         screen.clear();
         typePhysicalString("xin chaof");
         virtMouse.emitKey(BTN_LEFT, 1);
         virtMouse.emitKey(BTN_LEFT, 0);
         drainDaemonOutput(outEvFd, screen, 15);
         screen.cursorPos = 4; // simulate cursor placed right before "chào"
-        typePhysicalString("tooi ");
-        EXPECT_STR_EQ(u32ToUtf8(screen.text), "xin tôi chào");
+        typePhysicalString("tooi raats ");
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "xin tôi rất chào");
 
         // 8b-10c. Home key in browser: "chaof" -> Home -> type "xin " => "xin chào"
         midCfg.resetOnNavigationKeys = true;
@@ -1436,6 +1436,77 @@ int main(int argc, char* argv[]) {
         }
         EXPECT_BOOL_EQ(std::find(noFixKeys.begin(), noFixKeys.end(), KEY_DELETE) == noFixKeys.end(), true);
         EXPECT_STR_EQ(u32ToUtf8(screen.text), "vi");
+
+        // 8b-10f. Mouse click (BTN_LEFT) in Firefox URL/Search bar -> SpaceBackspace cancels inline
+        // autocomplete (no "dđ"), while Ctrl+L uses KeyDelete (no Space)!
+        Config urlCfg = Config::createDefault();
+        urlCfg.osdEnabled = false;
+        urlCfg.saveToFile(tmpDir + "/vnsnowkey/config.toml");
+        runCmd("./build/vnsnowkey ctl reload");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+        // After BTN_LEFT click: second 'd' must emit KEY_SPACE + KEY_BACKSPACE + KEY_BACKSPACE (not KEY_DELETE)
+        virtMouse.emitKey(BTN_LEFT, 1);
+        virtMouse.emitKey(BTN_LEFT, 0);
+        drainDaemonOutput(outEvFd, screen, 15);
+        screen.clear();
+        typePhysicalString("d");
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "d");
+        virtKbd.tapKey(KEY_D);
+        std::vector<uint16_t> clickUrlKeys;
+        auto clickDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(80);
+        while (std::chrono::steady_clock::now() < clickDeadline) {
+            pollfd pfd{outEvFd, POLLIN, 0};
+            if (::poll(&pfd, 1, 20) <= 0) break;
+            input_event evs[64];
+            ssize_t rd = ::read(outEvFd, evs, sizeof(evs));
+            if (rd <= 0) break;
+            size_t count = static_cast<size_t>(rd) / sizeof(input_event);
+            for (size_t i = 0; i < count; ++i) {
+                if (evs[i].type == EV_KEY) {
+                    screen.onEvdevKey(evs[i].code, evs[i].value);
+                    if (evs[i].value == 1) clickUrlKeys.push_back(evs[i].code);
+                }
+            }
+            clickDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(15);
+        }
+        EXPECT_BOOL_EQ(clickUrlKeys.size() >= 3 &&
+                       clickUrlKeys[0] == KEY_SPACE &&
+                       clickUrlKeys[1] == KEY_BACKSPACE &&
+                       clickUrlKeys[2] == KEY_BACKSPACE,
+                       true);
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "đ");
+
+        // After Ctrl+L: returns to FreshEnd and uses atomic KEY_DELETE (not KEY_SPACE)
+        virtKbd.emitKey(KEY_LEFTCTRL, 1);
+        virtKbd.tapKey(KEY_L);
+        virtKbd.emitKey(KEY_LEFTCTRL, 0);
+        drainDaemonOutput(outEvFd, screen, 15);
+        screen.clear();
+        typePhysicalString("d");
+        virtKbd.tapKey(KEY_D);
+        std::vector<uint16_t> ctrlLKeys;
+        auto ctrlLDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(80);
+        while (std::chrono::steady_clock::now() < ctrlLDeadline) {
+            pollfd pfd{outEvFd, POLLIN, 0};
+            if (::poll(&pfd, 1, 20) <= 0) break;
+            input_event evs[64];
+            ssize_t rd = ::read(outEvFd, evs, sizeof(evs));
+            if (rd <= 0) break;
+            size_t count = static_cast<size_t>(rd) / sizeof(input_event);
+            for (size_t i = 0; i < count; ++i) {
+                if (evs[i].type == EV_KEY) {
+                    screen.onEvdevKey(evs[i].code, evs[i].value);
+                    if (evs[i].value == 1) ctrlLKeys.push_back(evs[i].code);
+                }
+            }
+            ctrlLDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(15);
+        }
+        EXPECT_BOOL_EQ(ctrlLKeys.size() >= 2 &&
+                       ctrlLKeys[0] == KEY_DELETE &&
+                       ctrlLKeys[1] == KEY_BACKSPACE,
+                       true);
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "đ");
     }
 
     // 9. Test SIGTERM Clean Exit (daemon must exit cleanly)

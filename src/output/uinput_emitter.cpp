@@ -538,14 +538,14 @@ void UinputEmitter::emitDiff(
     std::string_view utf8ToEmit,
     OutputMethod method,
     int delayUs,
-    bool autocompleteFix,
+    AutocompleteFixMode autocompleteFixMode,
     int clipboardRestoreDelayMs,
     bool compositorCapsLock) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (uinputFd_ < 0) return;
 
     std::vector<input_event> batch;
-    batch.reserve(static_cast<size_t>(backspaces * 3 + textToEmit.size() * 6 + 12));
+    batch.reserve(static_cast<size_t>(backspaces * 3 + textToEmit.size() * 6 + 16));
 
     // Temporarily release physical Shift so Backspaces and chord modifiers are clean
     bool releasedShift = false;
@@ -562,14 +562,23 @@ void UinputEmitter::emitDiff(
     }
 
     // Browser URL bar inline-autocomplete workaround:
-    // When inline autocomplete is highlighted after the cursor (e.g. "d[ocs.google.com]"),
-    // sending KEY_DELETE deletes the highlighted selection to the right of the cursor,
-    // leaving the cursor right after "d" with no selection so the subsequent Backspaces delete "d" accurately
-    // without inserting any spaces or corrupting normal text inputs!
-    if (autocompleteFix && backspaces > 0) {
+    // - KeyDelete: used when selection or end-of-line is confirmed; deletes highlighted selection cleanly.
+    // - SpaceBackspace: used right after mouse click when it is ambiguous whether cursor landed in an
+    //   autocompleting URL/search bar or before existing text; Space replaces any selected suffix without
+    //   deleting unselected trailing characters, then Backspace removes that Space cleanly.
+    if (autocompleteFixMode == AutocompleteFixMode::KeyDelete && backspaces > 0) {
         appendKey(batch, KEY_DELETE, 1);
         appendSyn(batch);
         appendKey(batch, KEY_DELETE, 0);
+        appendSyn(batch);
+    } else if (autocompleteFixMode == AutocompleteFixMode::SpaceBackspace && backspaces > 0) {
+        appendKey(batch, KEY_SPACE, 1);
+        appendSyn(batch);
+        appendKey(batch, KEY_SPACE, 0);
+        appendSyn(batch);
+        appendKey(batch, KEY_BACKSPACE, 1);
+        appendSyn(batch);
+        appendKey(batch, KEY_BACKSPACE, 0);
         appendSyn(batch);
     }
 

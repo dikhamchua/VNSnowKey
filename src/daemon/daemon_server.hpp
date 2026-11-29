@@ -105,6 +105,8 @@ private:
     QDBusServiceWatcher gnomePanelTrayWatcher_;
     QTimer xkbWatchdogTimer_;
     std::string lastVerifiedX11Display_;
+    std::string lastFocusRawApp_;
+    std::string lastFocusEffectiveApp_;
     uint64_t xkbAutoHealCount_ = 0;
     bool sysSleepConnected_ = false;
     bool gnomePanelTrayActive_ = false;

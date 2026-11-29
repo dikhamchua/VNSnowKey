@@ -1377,6 +1377,59 @@ void testComprehensiveToneCorrectionAndFastTyping() {
     sp.reset();
 }
 
+void testVietnameseContinuityAndMixedEdgeCases() {
+    for (bool autoRestore : {false, true}) {
+        SessionProcessor sp;
+        SessionOptions opts;
+        opts.inputMethodName = "Simple Telex";
+        opts.autoRestoreEnglish = autoRestore;
+        opts.spellCheckEnabled = true;
+        opts.freeToneMarking = true;
+        opts.modernToneStyle = true;
+        opts.macroEnabled = true;
+        opts.macroAutoCase = true;
+        sp.setOptions(opts);
+        sp.macroTable().setMacros({{"vn", "Việt Nam"}});
+
+        // Complex vowel clusters, all 5 tones, and mixed punctuation boundaries
+        struct Case { const char* in; const char* out; };
+        const Case cases[] = {
+            {"giuwowngf phuowngj ngueechj ngoawnf khuyur ", "giường phượng nguệch ngoằn khuỷu "},
+            {"truyeenf thuyeenf nghieengs nguwowif dduowcj ", "truyền thuyền nghiếng người được "},
+            {"ruwowuj luwowix tuoi? chuooxi cuoois! ", "rượu lưỡi tuoi? chuỗi cuối! "},
+            {"tuooir giuwax muwowif cuwowif buwowir ", "tuổi giữa mười cười bưởi "},
+            {"quynhs thuys hoaf \"vieetj\" (dduowcj) /tieengs ", "quýnh thuý hoà \"việt\" (được) /tiếng "},
+            {"Chaof banj, hoom nay thees naof? Tooi khoer! ", "Chào bạn, hôm nay thế nào? Tôi khoẻ! "},
+            {"truyeek\bnf tieengss\b dduwowcj ", "truyền tiêng được "},
+            {"tieengss\bs ", "tiếng "},
+            {"vn laf ddaast nuwowcs tuyeetj vowif ", "Việt Nam là đất nước tuyệt vời "},
+        };
+        for (const auto& c : cases) {
+            sp.reset();
+            EXPECT_STR_EQ(simulateSessionTyping(sp, c.in), c.out);
+        }
+
+        // Recovery to Vietnamese right after English / URL / numeric tokens
+        sp.reset();
+        EXPECT_STR_EQ(simulateSessionTyping(sp, "2026 nawm mowis "), "2026 năm mới ");
+        sp.reset();
+        EXPECT_STR_EQ(simulateSessionTyping(sp, "github tieengs vieetj "),
+                      autoRestore ? "github tiếng việt " : "github tiếng việt ");
+    }
+
+    // Also verify English token + Space + Vietnamese when autoRestoreEnglish = true
+    {
+        SessionProcessor sp;
+        SessionOptions opts;
+        opts.inputMethodName = "Simple Telex";
+        opts.autoRestoreEnglish = true;
+        opts.spellCheckEnabled = true;
+        sp.setOptions(opts);
+        EXPECT_STR_EQ(simulateSessionTyping(sp, "https://google.com login timf kieems "),
+                      "https://google.com login tìm kiếm ");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1390,6 +1443,7 @@ int main() {
     testPostClickWithoutReset();
     testFastRolloverAndAutoRestoreOffBackspaceUnlock();
     testComprehensiveToneCorrectionAndFastTyping();
+    testVietnameseContinuityAndMixedEdgeCases();
 
     std::cout << "Engine Tests Summary: " << g_passed << " passed, " << g_failed << " failed.\n";
     return (g_failed == 0) ? 0 : 1;

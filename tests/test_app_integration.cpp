@@ -844,7 +844,7 @@ void testCrossDesktopGnomeKdeAndBrowserParity() {
         EXPECT_BOOL_EQ(prof != nullptr, true);
         if (prof) {
             EXPECT_BOOL_EQ(prof->autocompleteFix, true);
-            EXPECT_BOOL_EQ(prof->delayUs == 1200, true);
+            EXPECT_BOOL_EQ(prof->delayUs == 0, true);
         }
     }
 
@@ -978,10 +978,11 @@ void testCrossDesktopGnomeKdeAndBrowserParity() {
         EXPECT_STR_EQ(bar.utf8Text(), "xin tôi chào");
     }
 
-    // 4. Config v6->v8 browser migration guarantees 1200us pacing and Fedora/Flatpak browsers without duplicates
+    // 4. Config v6->v9 browser migration eliminates 1200us multi-frame flicker (while preserving custom delays)
     Config v6Cfg = Config::fromToml(
         "[general]\nconfig_version = 6\n"
-        "[[app_profiles]]\napp_class = \"firefox\"\nmode = \"default\"\ndelay_us = 1200\nautocomplete_fix = true\n");
+        "[[app_profiles]]\napp_class = \"firefox\"\nmode = \"default\"\ndelay_us = 1200\nautocomplete_fix = true\n"
+        "[[app_profiles]]\napp_class = \"brave\"\nmode = \"default\"\ndelay_us = 2500\nautocomplete_fix = true\n");
     EXPECT_BOOL_EQ(v6Cfg.configVersion == Config::kCurrentConfigVersion, true);
     for (const char* migratedBrowser : {
              "zen",
@@ -994,8 +995,10 @@ void testCrossDesktopGnomeKdeAndBrowserParity() {
              "chromium-browser",
          }) {
         const AppProfile* bProf = v6Cfg.findProfileForApp(migratedBrowser);
-        EXPECT_BOOL_EQ(bProf != nullptr && bProf->autocompleteFix && bProf->delayUs == 1200, true);
+        EXPECT_BOOL_EQ(bProf != nullptr && bProf->autocompleteFix && bProf->delayUs == 0, true);
     }
+    const AppProfile* customBrave = v6Cfg.findProfileForApp("brave");
+    EXPECT_BOOL_EQ(customBrave != nullptr && customBrave->delayUs == 2500, true);
 
 #ifndef VNSNOWKEY_HAVE_KF6_SNI
     // 5. Verify SniTrayBackend (HAVE_KF6_SNI=0 used on Fedora KDE / Ubuntu) exposes KDE-compatible
@@ -1033,6 +1036,72 @@ void testCrossDesktopGnomeKdeAndBrowserParity() {
 #endif
 }
 
+void testMidTypingFocusAndWidgetContinuity() {
+    // 1. Password-dialog false-positive resistance across browsers, editors, and system dialogs
+    EXPECT_BOOL_EQ(FocusTracker::detectPasswordDialog("firefox", "firefox", "Enter Password - Sign in"), false);
+    EXPECT_BOOL_EQ(FocusTracker::detectPasswordDialog("chromium", "chromium", "Authentication Required"), false);
+    EXPECT_BOOL_EQ(FocusTracker::detectPasswordDialog("antigravity", "antigravity", "Unlock Keyring docs"), false);
+    EXPECT_BOOL_EQ(FocusTracker::detectPasswordDialog("org.kde.kate", "kate", "ssh passphrase notes.txt"), false);
+    EXPECT_BOOL_EQ(FocusTracker::detectPasswordDialog("keepassxc", "keepassxc", "Vault"), true);
+    EXPECT_BOOL_EQ(FocusTracker::detectPasswordDialog("bitwarden", "bitwarden", "Bitwarden"), true);
+    EXPECT_BOOL_EQ(FocusTracker::detectPasswordDialog("polkit-kde-authentication-agent-1", "polkit", "Auth"), true);
+    EXPECT_BOOL_EQ(FocusTracker::detectPasswordDialog("pinentry-qt", "pinentry-qt", "PIN"), true);
+    EXPECT_BOOL_EQ(FocusTracker::detectPasswordDialog("kdialog", "kdialog", "Authentication Required"), true);
+
+    // 2. QPlainTextEdit multi-sentence typing + mid-word cursor Left insertion (keeps trailing text intact)
+    QPlainTextEdit editor;
+    SessionProcessor sp;
+    SessionOptions opts;
+    opts.inputMethodName = "Simple Telex";
+    opts.autoRestoreEnglish = false;
+    sp.setOptions(opts);
+
+    auto applyToEditor = [&](char32_t c, bool isBksp = false) {
+        KeyActionDiff diff = isBksp ? sp.processBackspace() : sp.processPrintableKey(c);
+        QTextCursor cur = editor.textCursor();
+        if (diff.passThrough) {
+            if (isBksp) {
+                cur.deletePreviousChar();
+            } else {
+                cur.insertText(QString::fromStdString(u32CharToUtf8(c)));
+            }
+        } else {
+            for (int i = 0; i < diff.backspaces; ++i) {
+                cur.deletePreviousChar();
+            }
+            cur.insertText(QString::fromStdString(u32ToUtf8(diff.textToEmit)));
+        }
+        editor.setTextCursor(cur);
+    };
+
+    for (char32_t c : utf8ToU32("Chaof banj, ddaay laf baif kieemr tra ")) {
+        applyToEditor(c);
+    }
+    EXPECT_STR_EQ(editor.toPlainText().toStdString(), "Chào bạn, đây là bài kiểm tra ");
+    // Step back before "tra " and insert "mowis " between "kiểm " and "tra "
+    for (int i = 0; i < 4; ++i) {
+        QTextCursor cur = editor.textCursor();
+        cur.movePosition(QTextCursor::Left);
+        editor.setTextCursor(cur);
+        sp.moveCursorLeft();
+    }
+    for (char32_t c : utf8ToU32("mowis ")) {
+        applyToEditor(c);
+    }
+    EXPECT_STR_EQ(editor.toPlainText().toStdString(), "Chào bạn, đây là bài kiểm mới tra ");
+
+    // 3. GameModeMonitor safety invariants: ignore DesktopCursor(true) before hidden cursor seen
+    GameModeMonitor mon;
+    mon.setCompositorIsGnome(true);
+    mon.setGameModeActive(true, "minecraft");
+    mon.setDesktopCursorState(true, true);
+    EXPECT_BOOL_EQ(mon.isChatActive(), false);
+    mon.setDesktopCursorState(false, true);
+    EXPECT_BOOL_EQ(mon.isChatActive(), false);
+    mon.setDesktopCursorState(true, true);
+    EXPECT_BOOL_EQ(mon.isChatActive(), true);
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -1046,6 +1115,7 @@ int main(int argc, char* argv[]) {
     testGameModeSystemSignalFusionAndMonitor(tmpDir);
     testMultiDesktopFocusBackendsAndParsers();
     testCrossDesktopGnomeKdeAndBrowserParity();
+    testMidTypingFocusAndWidgetContinuity();
 
     std::filesystem::remove_all(tmpDir);
     std::cout << "Multi-App Widget, URL Bar & Focus Tracker Tests Summary: "

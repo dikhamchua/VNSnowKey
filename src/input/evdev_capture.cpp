@@ -117,6 +117,31 @@ bool EvdevCapture::isNavigationOrResetKey(uint16_t code) {
     }
 }
 
+bool EvdevCapture::isNumpadKey(uint16_t code) {
+    switch (code) {
+        case KEY_KPASTERISK:
+        case KEY_KP7:
+        case KEY_KP8:
+        case KEY_KP9:
+        case KEY_KPMINUS:
+        case KEY_KP4:
+        case KEY_KP5:
+        case KEY_KP6:
+        case KEY_KPPLUS:
+        case KEY_KP1:
+        case KEY_KP2:
+        case KEY_KP3:
+        case KEY_KP0:
+        case KEY_KPDOT:
+        case KEY_KPSLASH:
+        case KEY_KPEQUAL:
+        case KEY_KPCOMMA:
+            return true;
+        default:
+            return false;
+    }
+}
+
 char32_t EvdevCapture::keycodeToPrintable(uint16_t code, bool shift, bool capsLock) {
     bool upperAlpha = shift ^ capsLock;
     switch (code) {
@@ -483,6 +508,8 @@ void EvdevCapture::notifyFocusChanged(const std::string& appClass, bool isPasswo
         }
         editLocation_ = EditLocation::FreshEnd;
         typedSinceBoundary_ = 0;
+        wasdRepeatStreak_ = 0;
+        wasdRepeatCode_ = 0;
         imContextValid_ = false;
         imHasSelection_ = false;
         imHasTextAfterCursor_ = false;
@@ -509,6 +536,7 @@ void EvdevCapture::setGameChatActive(bool chatActive, bool signalControlled) {
     gameSignalControlled_.store(signalControlled, std::memory_order_release);
     bool prev = gameChatActive_.exchange(chatActive, std::memory_order_acq_rel);
     if (prev != chatActive) {
+        wasdRepeatStreak_ = 0;
         pendingProcessorReset_.store(true, std::memory_order_release);
     }
 }
@@ -1406,7 +1434,7 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
         }
     }
     if ((autocompleteFix || activeAppClass_.empty()) && delayUs <= 0 &&
-        (outMethod == OutputMethod::XkbKeymap || outMethod == OutputMethod::CtrlShiftU)) {
+        outMethod == OutputMethod::CtrlShiftU) {
         delayUs = 1200;
     }
 
@@ -1423,31 +1451,56 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
         if (!gameGameplayPassThrough) {
             processor_.reset();
         }
+        wasdRepeatStreak_ = 0;
         forwardedKeys_.set(code, true);
         enqueueRawKey(code, value);
         return;
     }
 
     // If a GameMode compositor cursor signal (e.g. Mutter/XWayland under QEMU/KVM) gets stuck visible
-    // after closing a menu via mouse click, holding W/A/S/D into repeat (value == 2) signals 3D walking:
-    // clear cursor-stuck chat mode cleanly without affecting real compositor text inputs (KWinTextInput).
+    // after closing a menu via mouse click, holding W/A/S/D into repeat signals 3D walking. Distinguish
+    // 3D walking from an accidental repeat tick inside active Vietnamese chat: rescue immediately on the
+    // 1st repeat tick only if no prior chat sentence history exists and raw buffer holds nothing other than
+    // the repeated WASD key itself; otherwise require 3+ consecutive repeat ticks on that movement key.
     if (isGameMode && gameChatActive_.load(std::memory_order_acquire) && value == 2 &&
         !anyCtrl && !anyAlt && !anyMeta &&
         (code == KEY_W || code == KEY_A || code == KEY_S || code == KEY_D)) {
-        if (!gameSignalControlled_.load(std::memory_order_acquire)) {
-            gameChatActive_.store(false, std::memory_order_release);
-        } else if (onGameChatKey_) {
-            onGameChatKey_(true);
+        if (wasdRepeatCode_ != code) {
+            wasdRepeatCode_ = code;
+            wasdRepeatStreak_ = 1;
+        } else {
+            ++wasdRepeatStreak_;
         }
-        if (!gameChatActive_.load(std::memory_order_acquire)) {
-            pendingProcessorReset_.store(false, std::memory_order_relaxed);
-            processor_.reset();
-            if (!forwardedKeys_.test(code)) {
-                enqueueRawKey(code, 1);
-                forwardedKeys_.set(code, true);
+        const char32_t lowerWasd =
+            (code == KEY_W) ? U'w' : (code == KEY_A) ? U'a' : (code == KEY_S) ? U's' : U'd';
+        bool rawOnlyCurrentWasd = !processor_.hasUndoableHistory();
+        if (rawOnlyCurrentWasd) {
+            for (char32_t rk : processor_.currentRawKeys()) {
+                char32_t lo = (rk >= U'A' && rk <= U'Z') ? static_cast<char32_t>(rk + (U'a' - U'A')) : rk;
+                if (lo != lowerWasd) {
+                    rawOnlyCurrentWasd = false;
+                    break;
+                }
             }
-            enqueueRawKey(code, 2);
-            return;
+        }
+        if (rawOnlyCurrentWasd || wasdRepeatStreak_ >= 3) {
+            if (!gameSignalControlled_.load(std::memory_order_acquire)) {
+                gameChatActive_.store(false, std::memory_order_release);
+            } else if (onGameChatKey_) {
+                onGameChatKey_(true);
+            }
+            if (!gameChatActive_.load(std::memory_order_acquire)) {
+                pendingProcessorReset_.store(false, std::memory_order_relaxed);
+                processor_.reset();
+                wasdRepeatStreak_ = 0;
+                wasdRepeatCode_ = 0;
+                if (!forwardedKeys_.test(code)) {
+                    enqueueRawKey(code, 1);
+                    forwardedKeys_.set(code, true);
+                }
+                enqueueRawKey(code, 2);
+                return;
+            }
         }
     }
 
@@ -1456,6 +1509,8 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
 
     // 7. Handle Backspace
     if (code == KEY_BACKSPACE) {
+        wasdRepeatStreak_ = 0;
+        wasdRepeatCode_ = 0;
         if (isGameMode && gameChatActive_.load(std::memory_order_acquire) && value == 1 && onGameChatKey_) {
             onGameChatKey_(false);
         }
@@ -1501,6 +1556,7 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
 
     // 8. Handle Navigation / Reset keys (Enter, Tab, Arrows, Home, End, PageUp, PageDown, Esc, Delete)
     if (isNavigationOrResetKey(code)) {
+        wasdRepeatStreak_ = 0;
         const bool isHardLineOrFieldEnd =
             (code == KEY_ENTER || code == KEY_KPENTER || code == KEY_TAB || code == KEY_ESC || code == KEY_INSERT);
         if (isGameMode && gameChatActive_.load(std::memory_order_acquire) && value == 1 &&
@@ -1565,12 +1621,25 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
             editLocation_ = EditLocation::FreshEnd;
             typedSinceBoundary_ = 0;
             imContextValid_ = false;
+        } else if (isNumpadKey(code)) {
+            processor_.reset();
+            wasdRepeatStreak_ = 0;
+            if (typedSinceBoundary_ >= 0) {
+                ++typedSinceBoundary_;
+            }
+            if (editLocation_ == EditLocation::PostClickFirstWord) {
+                editLocation_ = EditLocation::MidText;
+            }
         }
         forwardedKeys_.set(code, true);
         enqueueRawKey(code, value);
         return;
     }
     const bool isMovementKey = (code == KEY_W || code == KEY_A || code == KEY_S || code == KEY_D);
+    if (!isMovementKey && value == 1) {
+        wasdRepeatStreak_ = 0;
+        wasdRepeatCode_ = 0;
+    }
     if (isGameMode && gameChatActive_.load(std::memory_order_acquire) && value == 1 && !isMovementKey && onGameChatKey_) {
         onGameChatKey_(false);
     }

@@ -111,9 +111,15 @@ DaemonServer::DaemonServer(const std::string& configPath, bool noGrab, QObject* 
         QMetaObject::invokeMethod(this, [this, newVie, appClassSnapshot]() {
             effectiveVietnameseEnabled_ = newVie;
             const std::string activeFocusApp = focusTracker_.currentFocus().appClass;
-            const std::string effectiveApp = !appClassSnapshot.empty() ? appClassSnapshot : activeFocusApp;
+            std::string targetApp = appClassSnapshot;
+            if (!appClassSnapshot.empty() &&
+                appClassSnapshot == lastFocusEffectiveApp_ &&
+                !lastFocusRawApp_.empty()) {
+                targetApp = lastFocusRawApp_;
+            }
+            const std::string effectiveApp = !targetApp.empty() ? targetApp : activeFocusApp;
             const bool hasFocusedApp = !effectiveApp.empty();
-            focusTracker_.recordAppLanguageStateForApp(appClassSnapshot, newVie, config_.rememberPerAppLang);
+            focusTracker_.recordAppLanguageStateForApp(targetApp, newVie, config_.rememberPerAppLang);
             if (!config_.rememberPerAppLang || !hasFocusedApp) {
                 config_.vietnameseEnabled = newVie;
                 config_.saveToFile(configPath_);
@@ -139,6 +145,8 @@ DaemonServer::DaemonServer(const std::string& configPath, bool noGrab, QObject* 
 
     focusTracker_.setOnFocusChanged([this](const WindowFocusInfo& info, bool newVieState, bool langChanged) {
         std::string effectiveApp = resolveEffectiveFocusAppClass(config_, info);
+        lastFocusRawApp_ = info.appClass;
+        lastFocusEffectiveApp_ = effectiveApp;
         capture_.notifyFocusChanged(effectiveApp, info.isPasswordDialog);
         if (langChanged && !config_.safeMode) {
             if (capture_.setVietnameseEnabledFromFocus(newVieState, lastFocusCheckEpoch_)) {

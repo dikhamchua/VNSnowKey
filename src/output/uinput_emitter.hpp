@@ -140,8 +140,8 @@ private:
     std::bitset<KEY_MAX + 1> activeKeys_;
     bool physShiftLeft_ = false;
     bool physShiftRight_ = false;
-    mutable bool hasVirtualCapsLed_ = false;
-    mutable bool virtualCapsLockOn_ = false;
+    mutable std::atomic<bool> hasVirtualCapsLed_{false};
+    mutable std::atomic<bool> virtualCapsLockOn_{false};
 
     ClipboardGetFn clipboardGetFn_;
     ClipboardSetFn clipboardSetFn_;

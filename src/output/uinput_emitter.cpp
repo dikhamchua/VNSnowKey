@@ -90,8 +90,8 @@ bool UinputEmitter::initialize(std::string* errorMsg) {
     activeKeys_.reset();
     physShiftLeft_ = false;
     physShiftRight_ = false;
-    hasVirtualCapsLed_ = false;
-    virtualCapsLockOn_ = false;
+    hasVirtualCapsLed_.store(false, std::memory_order_release);
+    virtualCapsLockOn_.store(false, std::memory_order_release);
     return true;
 }
 
@@ -108,8 +108,8 @@ bool UinputEmitter::initializeWithFd(int fd) {
     activeKeys_.reset();
     physShiftLeft_ = false;
     physShiftRight_ = false;
-    hasVirtualCapsLed_ = false;
-    virtualCapsLockOn_ = false;
+    hasVirtualCapsLed_.store(false, std::memory_order_release);
+    virtualCapsLockOn_.store(false, std::memory_order_release);
     return uinputFd_ >= 0;
 }
 
@@ -123,8 +123,8 @@ void UinputEmitter::shutdown() {
         ::close(uinputFd_);
         uinputFd_ = -1;
     }
-    hasVirtualCapsLed_ = false;
-    virtualCapsLockOn_ = false;
+    hasVirtualCapsLed_.store(false, std::memory_order_release);
+    virtualCapsLockOn_.store(false, std::memory_order_release);
     isCustomFd_ = false;
 }
 
@@ -200,9 +200,8 @@ void UinputEmitter::forwardKeyEvent(uint16_t code, int32_t value) {
         physShiftLeft_ = (value != 0);
     } else if (code == KEY_RIGHTSHIFT) {
         physShiftRight_ = (value != 0);
-    } else if (code == KEY_CAPSLOCK && value == 1) {
-        pollVirtualLedEventsLocked();
     }
+    pollVirtualLedEventsLocked();
 
     std::vector<input_event> batch;
     batch.reserve(2);
@@ -212,8 +211,8 @@ void UinputEmitter::forwardKeyEvent(uint16_t code, int32_t value) {
 
     // Compositor consumes /dev/uinput FIFO in order: track Lock transition immediately
     // on press instead of racing against asynchronous kernel EV_LED feedback.
-    if (code == KEY_CAPSLOCK && value == 1 && hasVirtualCapsLed_) {
-        virtualCapsLockOn_ = !virtualCapsLockOn_;
+    if (code == KEY_CAPSLOCK && value == 1 && hasVirtualCapsLed_.load(std::memory_order_acquire)) {
+        virtualCapsLockOn_.store(!virtualCapsLockOn_.load(std::memory_order_acquire), std::memory_order_release);
     }
 }
 
@@ -274,7 +273,7 @@ bool UinputEmitter::hasAnyPressedKey() const {
 }
 
 void UinputEmitter::pollVirtualLedEventsLocked() const {
-    if (uinputFd_ < 0) return;
+    if (uinputFd_ < 0 || isCustomFd_) return;
     if (std::getenv("VNSNOWKEY_ONLY_DEVICES") != nullptr) {
         return;
     }
@@ -287,23 +286,19 @@ void UinputEmitter::pollVirtualLedEventsLocked() const {
         size_t cnt = static_cast<size_t>(rd) / sizeof(input_event);
         for (size_t i = 0; i < cnt; ++i) {
             if (evs[i].type == EV_LED && evs[i].code == LED_CAPSL) {
-                hasVirtualCapsLed_ = true;
-                virtualCapsLockOn_ = (evs[i].value != 0);
+                hasVirtualCapsLed_.store(true, std::memory_order_release);
+                virtualCapsLockOn_.store(evs[i].value != 0, std::memory_order_release);
             }
         }
     }
 }
 
 bool UinputEmitter::hasVirtualCapsLed() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    pollVirtualLedEventsLocked();
-    return hasVirtualCapsLed_;
+    return hasVirtualCapsLed_.load(std::memory_order_acquire);
 }
 
 bool UinputEmitter::virtualCapsLockOn() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    pollVirtualLedEventsLocked();
-    return virtualCapsLockOn_;
+    return virtualCapsLockOn_.load(std::memory_order_acquire);
 }
 
 void UinputEmitter::emitViaXkbKeymap(
@@ -544,6 +539,7 @@ void UinputEmitter::emitDiff(
     bool compositorCapsLock) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (uinputFd_ < 0) return;
+    pollVirtualLedEventsLocked();
 
     std::vector<input_event> batch;
     batch.reserve(static_cast<size_t>(backspaces * 3 + textToEmit.size() * 6 + 16));
@@ -562,18 +558,15 @@ void UinputEmitter::emitDiff(
         appendSyn(batch);
     }
 
+    // Only CtrlShiftU fallback needs per-EV_SYN pacing on autocomplete-cancel; XkbKeymap
+    // uses a single brief settle after the cancel key and flushes all Backspaces + chars
+    // back-to-back with delayUs so there is no multi-frame visible flicker.
     const int effectiveDelayUs =
-        (autocompleteFixMode != AutocompleteFixMode::None && backspaces > 0 && delayUs < 1200)
+        (autocompleteFixMode != AutocompleteFixMode::None &&
+         method == OutputMethod::CtrlShiftU && backspaces > 0 && delayUs < 1200)
             ? 1200
             : delayUs;
 
-    // Browser URL bar inline-autocomplete workaround:
-    // - KeyDelete: used when selection or end-of-line is confirmed; deletes highlighted selection cleanly.
-    // - SpaceBackspace: used right after mouse click when it is ambiguous whether cursor landed in an
-    //   autocompleting URL/search bar or before existing text; Space replaces any selected suffix without
-    //   deleting unselected trailing characters, then Backspace removes that Space cleanly.
-    // Flushing the cancel key and pausing briefly lets Mutter/GTK3/Firefox Wayland commit selection
-    // removal before Backspaces + replacement text arrive.
     if (autocompleteFixMode == AutocompleteFixMode::KeyDelete && backspaces > 0) {
         appendKey(batch, KEY_DELETE, 1);
         appendSyn(batch);
@@ -582,7 +575,7 @@ void UinputEmitter::emitDiff(
         flushBatch(batch, effectiveDelayUs);
         batch.clear();
         if (!isCustomFd_) {
-            std::this_thread::sleep_for(std::chrono::microseconds(5000));
+            std::this_thread::sleep_for(std::chrono::microseconds(2000));
         }
     } else if (autocompleteFixMode == AutocompleteFixMode::SpaceBackspace && backspaces > 0) {
         appendKey(batch, KEY_SPACE, 1);
@@ -592,7 +585,7 @@ void UinputEmitter::emitDiff(
         flushBatch(batch, effectiveDelayUs);
         batch.clear();
         if (!isCustomFd_) {
-            std::this_thread::sleep_for(std::chrono::microseconds(8000));
+            std::this_thread::sleep_for(std::chrono::microseconds(1500));
         }
         appendKey(batch, KEY_BACKSPACE, 1);
         appendSyn(batch);
@@ -601,7 +594,7 @@ void UinputEmitter::emitDiff(
         flushBatch(batch, effectiveDelayUs);
         batch.clear();
         if (!isCustomFd_) {
-            std::this_thread::sleep_for(std::chrono::microseconds(3500));
+            std::this_thread::sleep_for(std::chrono::microseconds(1500));
         }
     }
 

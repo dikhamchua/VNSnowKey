@@ -601,6 +601,215 @@ void testXkbKeymapParsersAndFallback() {
     }
 }
 
+void testEvdevRolloverAndFrameDiagnostics(const std::string& tmpCfgDir) {
+    XkbOverlay overlay;
+    std::string err;
+    EXPECT_BOOL_EQ(overlay.installOverlayFiles(tmpCfgDir + "/xkb", &err), true);
+    XkbReceiver rx;
+    EXPECT_BOOL_EQ(rx.init(tmpCfgDir), true);
+
+    int inSv[2]{-1, -1}, outSv[2]{-1, -1};
+    EXPECT_BOOL_EQ(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, inSv) == 0, true);
+    ::fcntl(inSv[1], F_SETFL, O_NONBLOCK);
+    EXPECT_BOOL_EQ(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, outSv) == 0, true);
+    int bufSz = 1024 * 1024;
+    ::setsockopt(outSv[0], SOL_SOCKET, SO_SNDBUF, &bufSz, sizeof(bufSz));
+    ::setsockopt(outSv[1], SOL_SOCKET, SO_RCVBUF, &bufSz, sizeof(bufSz));
+
+    UinputEmitter emitter;
+    EXPECT_BOOL_EQ(emitter.initializeWithFd(outSv[0]), true);
+    SessionProcessor sp;
+    EvdevCapture cap(sp, emitter);
+    Config cfg = Config::createDefault();
+    cfg.inputMethod = "Simple Telex";
+    cfg.autoRestoreEnglish = false;
+    cfg.shortcuts.togglePrimary = "Ctrl+Alt";
+    cfg.shortcuts.toggleSecondary = "Alt+Z";
+    cap.updateConfig(cfg);
+    cap.start({"fd:" + std::to_string(inSv[1])});
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    cap.notifyFocusChanged("antigravity", false);
+
+    auto sendEv = [](int fd, uint16_t code, int32_t val) {
+        input_event kev[2]{};
+        kev[0].type = EV_KEY; kev[0].code = code; kev[0].value = val;
+        kev[1].type = EV_SYN; kev[1].code = SYN_REPORT; kev[1].value = 0;
+        ssize_t wr = ::write(fd, kev, sizeof(kev));
+        (void)wr;
+    };
+    auto drainRx = [&](int quietMs) {
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(quietMs);
+        while (std::chrono::steady_clock::now() < deadline) {
+            pollfd p{outSv[1], POLLIN, 0};
+            if (::poll(&p, 1, 5) > 0) {
+                input_event ev{};
+                bool got = false;
+                while (::read(outSv[1], &ev, sizeof(ev)) == static_cast<ssize_t>(sizeof(ev))) {
+                    got = true;
+                    if (ev.type == EV_KEY) {
+                        bool ctrl = xkb_state_mod_name_is_active(rx.state, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0;
+                        bool alt  = xkb_state_mod_name_is_active(rx.state, XKB_MOD_NAME_ALT, XKB_STATE_MODS_EFFECTIVE) > 0;
+                        if (ev.value == 1 && !ctrl && !alt) {
+                            rx.processEvdevKey(ev.code, ev.value);
+                        } else {
+                            xkb_state_update_key(rx.state, static_cast<xkb_keycode_t>(ev.code + 8),
+                                                 ev.value ? XKB_KEY_DOWN : XKB_KEY_UP);
+                        }
+                    }
+                }
+                if (got) {
+                    deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(15);
+                }
+            }
+        }
+    };
+    auto toKey = [](char c, bool& sh) -> uint16_t {
+        sh = false;
+        if (c >= 'A' && c <= 'Z') { sh = true; c = static_cast<char>(c - 'A' + 'a'); }
+        switch (c) {
+            case 'a': return KEY_A; case 'b': return KEY_B; case 'c': return KEY_C;
+            case 'd': return KEY_D; case 'e': return KEY_E; case 'f': return KEY_F;
+            case 'g': return KEY_G; case 'h': return KEY_H; case 'i': return KEY_I;
+            case 'j': return KEY_J; case 'k': return KEY_K; case 'l': return KEY_L;
+            case 'm': return KEY_M; case 'n': return KEY_N; case 'o': return KEY_O;
+            case 'p': return KEY_P; case 'q': return KEY_Q; case 'r': return KEY_R;
+            case 's': return KEY_S; case 't': return KEY_T; case 'u': return KEY_U;
+            case 'v': return KEY_V; case 'w': return KEY_W; case 'x': return KEY_X;
+            case 'y': return KEY_Y; case 'z': return KEY_Z; case ' ': return KEY_SPACE;
+            case ',': return KEY_COMMA; case '.': return KEY_DOT;
+            default: return 0;
+        }
+    };
+    auto typeRollover = [&](const std::string& s, bool rollover) {
+        uint16_t prev = 0;
+        for (char c : s) {
+            bool sh = false;
+            uint16_t kc = toKey(c, sh);
+            if (!kc) continue;
+            if (sh) sendEv(inSv[0], KEY_LEFTSHIFT, 1);
+            sendEv(inSv[0], kc, 1);
+            if (rollover && prev != 0) sendEv(inSv[0], prev, 0);
+            if (!rollover || sh) {
+                sendEv(inSv[0], kc, 0);
+                if (sh) sendEv(inSv[0], KEY_LEFTSHIFT, 0);
+                prev = 0;
+            } else {
+                prev = kc;
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(250));
+            drainRx(0);
+        }
+        if (prev != 0) sendEv(inSv[0], prev, 0);
+        drainRx(35);
+    };
+
+    // 1. Long continuous N-key rollover paragraph (>200 keystrokes, mixed case, zero lost Vietnamese)
+    rx.screenBuffer.clear();
+    typeRollover(
+        "Tooi ddang gox tieengs Vieetj nhanh lieen tucj, khoong nghi ngoi giuwax cacs tuwf. "
+        "Nhuwngx tuwf khos nhuw nghieengs, truyeefn, khuyur, giuowngf, phuowngj, ngoawnf, ngueechj ddeeuf phair dduowcj giuwx nguyeen.",
+        true);
+    EXPECT_STR_EQ(
+        u32ToUtf8(rx.screenBuffer),
+        "Tôi đang gõ tiếng Việt nhanh liên tục, không nghi ngoi giữa các từ. "
+        "Những từ khó như nghiếng, truyền, khuỷu, giường, phượng, ngoằn, nguệch đều phải được giữ nguyên.");
+    EXPECT_BOOL_EQ(emitter.hasAnyPressedKey(), false);
+
+    // 2. Interleaved Ctrl+S, Ctrl+Alt+Scroll, and VolumeUp mid-word must NOT disable Vietnamese
+    rx.screenBuffer.clear();
+    sendEv(inSv[0], KEY_LEFTCTRL, 1);
+    sendEv(inSv[0], KEY_S, 1);
+    sendEv(inSv[0], KEY_S, 0);
+    sendEv(inSv[0], KEY_LEFTCTRL, 0);
+    sendEv(inSv[0], KEY_LEFTCTRL, 1);
+    sendEv(inSv[0], KEY_LEFTALT, 1);
+    input_event wh[2]{};
+    wh[0].type = EV_REL; wh[0].code = REL_WHEEL; wh[0].value = 1;
+    wh[1].type = EV_SYN; wh[1].code = SYN_REPORT; wh[1].value = 0;
+    ssize_t uwr = ::write(inSv[0], wh, sizeof(wh));
+    (void)uwr;
+    sendEv(inSv[0], KEY_LEFTALT, 0);
+    sendEv(inSv[0], KEY_LEFTCTRL, 0);
+    drainRx(20);
+    rx.screenBuffer.clear();
+    typeRollover("tie", false);
+    sendEv(inSv[0], KEY_VOLUMEUP, 1);
+    sendEv(inSv[0], KEY_VOLUMEUP, 0);
+    typeRollover("engs hoaf ", false);
+    EXPECT_STR_EQ(u32ToUtf8(rx.screenBuffer), "tiếng hoà ");
+    EXPECT_BOOL_EQ(cap.vietnameseEnabled(), true);
+
+    // 3. CapsLock ON -> OFF Vietnamese continuity through EvdevCapture
+    sendEv(inSv[0], KEY_CAPSLOCK, 1);
+    sendEv(inSv[0], KEY_CAPSLOCK, 0);
+    drainRx(20);
+    rx.screenBuffer.clear();
+    typeRollover("vieetj nam ", false);
+    EXPECT_STR_EQ(u32ToUtf8(rx.screenBuffer), "VIỆT NAM ");
+    sendEv(inSv[0], KEY_CAPSLOCK, 1);
+    sendEv(inSv[0], KEY_CAPSLOCK, 0);
+    drainRx(20);
+    rx.screenBuffer.clear();
+    typeRollover("tuwj do ", false);
+    EXPECT_STR_EQ(u32ToUtf8(rx.screenBuffer), "tự do ");
+
+    // 4. EV_SYN frame-count sanity on UinputEmitter::emitDiff (tiếng = 3 bksp + 3 chars)
+    {
+        while (::poll(nullptr, 0, 0) < 0) {}
+        input_event junk{};
+        while (::read(outSv[1], &junk, sizeof(junk)) > 0) {}
+        emitter.emitDiff(3, U"ếng", "ếng", OutputMethod::XkbKeymap, 0, AutocompleteFixMode::None, 0, false);
+        int synCount = 0;
+        auto dl = std::chrono::steady_clock::now() + std::chrono::milliseconds(40);
+        while (std::chrono::steady_clock::now() < dl) {
+            pollfd p{outSv[1], POLLIN, 0};
+            if (::poll(&p, 1, 5) <= 0) break;
+            input_event ev{};
+            while (::read(outSv[1], &ev, sizeof(ev)) == static_cast<ssize_t>(sizeof(ev))) {
+                if (ev.type == EV_SYN && ev.code == SYN_REPORT) ++synCount;
+            }
+        }
+        EXPECT_BOOL_EQ(synCount > 0 && synCount <= 16, true);
+    }
+
+    // 5. Numpad word-boundary reset: ca + KEY_KP1 + s must NOT combine into "cá"
+    rx.screenBuffer.clear();
+    sendEv(inSv[0], KEY_C, 1); sendEv(inSv[0], KEY_C, 0);
+    sendEv(inSv[0], KEY_A, 1); sendEv(inSv[0], KEY_A, 0);
+    sendEv(inSv[0], KEY_KP1, 1); sendEv(inSv[0], KEY_KP1, 0);
+    sendEv(inSv[0], KEY_S, 1); sendEv(inSv[0], KEY_S, 0);
+    sendEv(inSv[0], KEY_SPACE, 1); sendEv(inSv[0], KEY_SPACE, 0);
+    drainRx(30);
+    EXPECT_STR_EQ(u32ToUtf8(rx.screenBuffer), "cas ");
+
+    // 6. GameMode chat continuity: brief KEY_A repeat tick inside active chat or mid-word must NOT drop chat;
+    //    only sustained 3+ repeat ticks with empty buffer exit stuck-cursor chat for 3D walking!
+    cap.notifyFocusChanged("minecraft", false);
+    cap.setGameChatActive(true, false);
+    rx.screenBuffer.clear();
+    typeRollover("dd", false);
+    sendEv(inSv[0], KEY_A, 1);
+    sendEv(inSv[0], KEY_A, 2); // mid-word repeat tick while buffer has "đ"
+    sendEv(inSv[0], KEY_A, 0);
+    typeRollover("ng ", false);
+    EXPECT_BOOL_EQ(cap.isGameChatActive(), true);
+    EXPECT_STR_EQ(u32ToUtf8(rx.screenBuffer), "đâng ");
+
+    // Sustained W hold with empty buffer exits uncontrolled stuck-cursor chat on 3rd repeat
+    sendEv(inSv[0], KEY_W, 1);
+    sendEv(inSv[0], KEY_W, 2);
+    sendEv(inSv[0], KEY_W, 2);
+    EXPECT_BOOL_EQ(cap.isGameChatActive(), true);
+    sendEv(inSv[0], KEY_W, 2);
+    sendEv(inSv[0], KEY_W, 0);
+    drainRx(20);
+    EXPECT_BOOL_EQ(cap.isGameChatActive(), false);
+
+    cap.stop();
+    ::close(inSv[0]); ::close(inSv[1]);
+    ::close(outSv[0]); ::close(outSv[1]);
+}
+
 } // namespace
 
 int main() {
@@ -611,6 +820,7 @@ int main() {
     testUinputKernelLoopbackAndStress(tmpDir);
     testConfigSerializationRoundTrip(tmpDir);
     testXkbKeymapParsersAndFallback();
+    testEvdevRolloverAndFrameDiagnostics(tmpDir);
 
     std::filesystem::remove_all(tmpDir);
 

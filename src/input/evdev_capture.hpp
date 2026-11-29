@@ -100,6 +100,7 @@ public:
     static char32_t keycodeToPrintable(uint16_t code, bool shift, bool capsLock);
     static bool isNavigationOrResetKey(uint16_t code);
     static bool isModifierKey(uint16_t code);
+    static bool isNumpadKey(uint16_t code);
 
 private:
     void workerLoop(std::vector<std::string> explicitPaths);
@@ -175,6 +176,8 @@ private:
     bool activeIsPasswordDialog_ = false;
     EditLocation editLocation_ = EditLocation::FreshEnd;
     int typedSinceBoundary_ = 0;
+    int wasdRepeatStreak_ = 0;
+    uint16_t wasdRepeatCode_ = 0;
     bool imContextValid_ = false;
     bool imHasSelection_ = false;
     bool imHasTextAfterCursor_ = false;

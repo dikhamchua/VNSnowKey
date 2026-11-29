@@ -898,19 +898,19 @@ int main(int argc, char* argv[]) {
     runCmd("./build/vnsnowkey ctl reload");
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
-    // Verify default config uses unified safe pacing (1200 us) and enables clean atomic KEY_DELETE browser autocompleteFix
+    // Verify default config uses zero per-SYN delay (eliminates multi-frame flicker) and enables clean browser autocompleteFix
     Config defCfg = Config::createDefault();
     const AppProfile* defFf = defCfg.findProfileForApp("org.mozilla.firefox");
     const AppProfile* defBrave = defCfg.findProfileForApp("brave-browser");
     EXPECT_BOOL_EQ(defCfg.defaultDelayUs == 0, true);
-    EXPECT_BOOL_EQ(defFf != nullptr && defFf->autocompleteFix && defFf->delayUs == 1200, true);
-    EXPECT_BOOL_EQ(defBrave != nullptr && defBrave->autocompleteFix && defBrave->delayUs == 1200, true);
+    EXPECT_BOOL_EQ(defFf != nullptr && defFf->autocompleteFix && defFf->delayUs == 0, true);
+    EXPECT_BOOL_EQ(defBrave != nullptr && defBrave->autocompleteFix && defBrave->delayUs == 0, true);
     Config v5Cfg = Config::fromToml(
         "[general]\nconfig_version = 5\n"
         "[[app_profiles]]\napp_class = \"firefox\"\nmode = \"default\"\ndelay_us = 0\nautocomplete_fix = true\n");
     const AppProfile* v5Ff = v5Cfg.findProfileForApp("firefox");
     EXPECT_BOOL_EQ(v5Cfg.configVersion == Config::kCurrentConfigVersion &&
-                       v5Ff != nullptr && v5Ff->delayUs == 1200,
+                       v5Ff != nullptr && v5Ff->delayUs == 0,
                    true);
 
     // 8. Test switching Input Method to VNI via CLI D-Bus
@@ -1672,6 +1672,91 @@ int main(int argc, char* argv[]) {
                "org.vnsnowkey.Daemon.NotifyGnomePanelTray boolean:false");
         std::string gnomeTrayOff = runCmd("./build/vnsnowkey ctl status");
         EXPECT_BOOL_EQ(gnomeTrayOff.find("\"gnome_panel_tray_active\":false") != std::string::npos, true);
+
+        // 8b-11. Comprehensive Mid-Typing Vietnamese Continuity (Focus Noise, Shortcuts, CapsLock, VNI/Telex)
+        Config contCfg = Config::createDefault();
+        contCfg.inputMethod = "Simple Telex";
+        contCfg.rememberPerAppLang = true;
+        contCfg.autoRestoreEnglish = false;
+        contCfg.osdEnabled = false;
+        contCfg.shortcuts.togglePrimary = "Ctrl+Alt";
+        contCfg.shortcuts.toggleSecondary = "Alt+Z";
+        contCfg.saveToFile(tmpDir + "/vnsnowkey/config.toml");
+        runCmd("./build/vnsnowkey ctl reload");
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+
+        // Focus Firefox with auth-like web titles -> must NOT trigger password bypass or drop VI
+        runCmd("dbus-send --session --type=method_call --dest=org.vnsnowkey.Daemon /org/vnsnowkey/Daemon "
+               "org.vnsnowkey.Daemon.NotifyWindowFocus string:\"firefox\" string:\"firefox\" "
+               "string:\"Sign in - Google Accounts\" string:\"w_cont_ff\"");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        runCmd("./build/vnsnowkey ctl vi");
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        screen.clear();
+        typePhysicalString("Tieengs ");
+        // Transient empty notification popup + Password Manager tab caption mid-sentence
+        runCmd("dbus-send --session --type=method_call --dest=org.vnsnowkey.Daemon /org/vnsnowkey/Daemon "
+               "org.vnsnowkey.Daemon.NotifyWindowFocus string:\"\" string:\"\" "
+               "string:\"Notification\" string:\"w_pop\"");
+        runCmd("dbus-send --session --type=method_call --dest=org.vnsnowkey.Daemon /org/vnsnowkey/Daemon "
+               "org.vnsnowkey.Daemon.NotifyWindowFocus string:\"firefox\" string:\"firefox\" "
+               "string:\"Password Manager & Passkey\" string:\"w_cont_ff\"");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        typePhysicalString("Vieetj ");
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "Tiếng Việt ");
+
+        // Interleave Ctrl+S, Ctrl+Alt+Scroll, BTN_SIDE, and KEY_VOLUMEUP while typing -> VI stays ON
+        runCmd("dbus-send --session --type=method_call --dest=org.vnsnowkey.Daemon /org/vnsnowkey/Daemon "
+               "org.vnsnowkey.Daemon.NotifyWindowFocus string:\"antigravity\" string:\"antigravity\" "
+               "string:\"Editor\" string:\"w_cont_ed\"");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        runCmd("./build/vnsnowkey ctl vi");
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        screen.clear();
+        typePhysicalString("ddang ");
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "đang ");
+        virtKbd.emitKey(KEY_LEFTCTRL, 1);
+        virtKbd.tapKey(KEY_S);
+        virtKbd.emitKey(KEY_LEFTCTRL, 0);
+        virtKbd.emitKey(KEY_LEFTCTRL, 1);
+        virtKbd.emitKey(KEY_LEFTALT, 1);
+        virtMouse.emitRel(REL_WHEEL, 1);
+        virtKbd.emitKey(KEY_LEFTALT, 0);
+        virtKbd.emitKey(KEY_LEFTCTRL, 0);
+        virtMouse.emitKey(BTN_SIDE, 1);
+        virtMouse.emitKey(BTN_SIDE, 0);
+        virtKbd.tapKey(KEY_VOLUMEUP);
+        drainDaemonOutput(outEvFd, screen, 20);
+        screen.clear();
+        typePhysicalString("gox hoaf ");
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "gõ hoà ");
+        EXPECT_BOOL_EQ(runCmd("./build/vnsnowkey ctl status").find("\"vi_inactive_reason\":\"none\"") != std::string::npos, true);
+
+        // CapsLock ON -> OFF mid-session Vietnamese continuity
+        virtKbd.tapKey(KEY_CAPSLOCK);
+        drainDaemonOutput(outEvFd, screen, 20);
+        screen.clear();
+        typePhysicalString("vieetj nam ");
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "VIỆT NAM ");
+        virtKbd.tapKey(KEY_CAPSLOCK);
+        drainDaemonOutput(outEvFd, screen, 20);
+        screen.clear();
+        typePhysicalString("dduowcj ");
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "được ");
+
+        // Runtime input method hot-switch (Simple Telex -> VNI -> Simple Telex) without losing VI
+        runCmd("dbus-send --session --type=method_call --dest=org.vnsnowkey.Daemon /org/vnsnowkey/Daemon "
+               "org.vnsnowkey.Daemon.SetInputMethod string:\"VNI\"");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        screen.clear();
+        typePhysicalString("tie6ng3 d9uong72 ");
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "tiểng đường ");
+        runCmd("dbus-send --session --type=method_call --dest=org.vnsnowkey.Daemon /org/vnsnowkey/Daemon "
+               "org.vnsnowkey.Daemon.SetInputMethod string:\"Simple Telex\"");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        screen.clear();
+        typePhysicalString("nguwowif ");
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "người ");
     }
 
     // 9. Test SIGTERM Clean Exit (daemon must exit cleanly)

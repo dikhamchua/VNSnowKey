@@ -154,13 +154,13 @@ Config Config::createDefault() {
     bitwarden.mode = AppMode::Excluded;
     cfg.appProfiles.push_back(bitwarden);
 
-    // 2. Browsers: autocompleteFix = true + 1200us pacing so GTK/Wayland/Mutter/XWayland browsers
-    //    never coalesce autocomplete-cancel keys (KEY_DELETE / Space+Backspace) with subsequent Backspaces.
+    // 2. Browsers: autocompleteFix = true with 0us per-SYN delay so Backspaces + XKB output
+    //    flush back-to-back without multi-frame visible flicker (cancel keys isolate internally).
     for (const char* browser : {"firefox", "navigator", "chromium", "chromium-browser", "google-chrome", "com.google.chrome", "brave", "vivaldi", "microsoft-edge", "com.microsoft.edge", "opera", "epiphany", "zen", "librewolf", "floorp", "waterfox", "falkon", "konqueror", "krunner"}) {
         AppProfile prof;
         prof.appClass = browser;
         prof.mode = AppMode::Default;
-        prof.delayUs = 1200;
+        prof.delayUs = 0;
         prof.autocompleteFix = true;
         cfg.appProfiles.push_back(prof);
     }
@@ -639,12 +639,9 @@ Config Config::fromToml(std::string_view tomlText) {
     if (parsedConfigVersion < 7) {
         for (const char* b : {"zen", "librewolf", "floorp", "waterfox"}) {
             bool exists = false;
-            for (auto& prof : cfg.appProfiles) {
+            for (const auto& prof : cfg.appProfiles) {
                 if (prof.appClass == b) {
                     exists = true;
-                    if (prof.mode == AppMode::Default && !prof.useCustomOutputMethod && prof.delayUs == 0) {
-                        prof.delayUs = 1200;
-                    }
                     break;
                 }
             }
@@ -652,7 +649,7 @@ Config Config::fromToml(std::string_view tomlText) {
                 AppProfile prof;
                 prof.appClass = b;
                 prof.mode = AppMode::Default;
-                prof.delayUs = 1200;
+                prof.delayUs = 0;
                 prof.autocompleteFix = true;
                 cfg.appProfiles.push_back(prof);
             }
@@ -661,12 +658,9 @@ Config Config::fromToml(std::string_view tomlText) {
     if (parsedConfigVersion < 8) {
         for (const char* b : {"navigator", "chromium-browser", "com.google.chrome", "com.microsoft.edge", "falkon", "konqueror", "krunner"}) {
             bool exists = false;
-            for (auto& prof : cfg.appProfiles) {
+            for (const auto& prof : cfg.appProfiles) {
                 if (prof.appClass == b) {
                     exists = true;
-                    if (prof.mode == AppMode::Default && !prof.useCustomOutputMethod && prof.delayUs == 0) {
-                        prof.delayUs = 1200;
-                    }
                     break;
                 }
             }
@@ -674,9 +668,26 @@ Config Config::fromToml(std::string_view tomlText) {
                 AppProfile prof;
                 prof.appClass = b;
                 prof.mode = AppMode::Default;
-                prof.delayUs = 1200;
+                prof.delayUs = 0;
                 prof.autocompleteFix = true;
                 cfg.appProfiles.push_back(prof);
+            }
+        }
+    }
+    if (parsedConfigVersion < 9) {
+        auto isDefaultBrowserClass = [](const std::string& cls) {
+            for (const char* b : {"firefox", "navigator", "chromium", "chromium-browser", "google-chrome", "com.google.chrome", "brave", "vivaldi", "microsoft-edge", "com.microsoft.edge", "opera", "epiphany", "zen", "librewolf", "floorp", "waterfox", "falkon", "konqueror", "krunner"}) {
+                if (cls == b) return true;
+            }
+            return false;
+        };
+        for (auto& prof : cfg.appProfiles) {
+            if (isDefaultBrowserClass(toLowerAscii(prof.appClass)) &&
+                prof.mode == AppMode::Default &&
+                !prof.useCustomOutputMethod &&
+                prof.autocompleteFix &&
+                prof.delayUs == 1200) {
+                prof.delayUs = 0;
             }
         }
     }

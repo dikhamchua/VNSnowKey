@@ -541,6 +541,64 @@ void testXkbKeymapParsersAndFallback() {
     // 4. Micro-hold forwardTapEvent helper cleanly compiles and handles uninitialized emitter safely
     em.forwardTapEvent(KEY_A, 300);
     EXPECT_BOOL_EQ(!em.hasAnyPressedKey(), true);
+
+    // 5. Verify UinputEmitter::emitDiff emits clean SpaceBackspace / KeyDelete / CtrlShiftU sequences
+    //    and properly releases/restores Shift without leaking Shift+Space, Shift+Delete, or KEY_ENTER!
+    auto collectKeyPresses = [](int fd) -> std::vector<std::pair<uint16_t, int>> {
+        std::vector<std::pair<uint16_t, int>> seq;
+        input_event ev{};
+        while (::read(fd, &ev, sizeof(ev)) == static_cast<ssize_t>(sizeof(ev))) {
+            if (ev.type == EV_KEY && ev.value != 2) {
+                seq.emplace_back(ev.code, ev.value);
+            }
+        }
+        return seq;
+    };
+
+    int pipeFd[2]{-1, -1};
+    EXPECT_BOOL_EQ(::pipe2(pipeFd, O_NONBLOCK) == 0, true);
+    if (pipeFd[0] >= 0 && pipeFd[1] >= 0) {
+        UinputEmitter pipeEm;
+        EXPECT_BOOL_EQ(pipeEm.initializeWithFd(pipeFd[1]), true);
+
+        // 5a. SpaceBackspace with physical Shift held ("Đ") must release Shift before KEY_SPACE & KEY_BACKSPACE
+        pipeEm.forwardKeyEvent(KEY_LEFTSHIFT, 1);
+        (void)collectKeyPresses(pipeFd[0]);
+        pipeEm.emitDiff(1, U"Đ", "Đ", OutputMethod::XkbKeymap, 0, AutocompleteFixMode::SpaceBackspace, 0, false);
+        auto sbSeq = collectKeyPresses(pipeFd[0]);
+        bool sawShiftUp = false, sawSpaceBeforeBksp = false;
+        size_t spaceDownIdx = sbSeq.size(), firstBkspDownIdx = sbSeq.size();
+        for (size_t i = 0; i < sbSeq.size(); ++i) {
+            if (sbSeq[i].first == KEY_LEFTSHIFT && sbSeq[i].second == 0 && i < spaceDownIdx) {
+                sawShiftUp = true;
+            }
+            if (sbSeq[i].first == KEY_SPACE && sbSeq[i].second == 1 && spaceDownIdx == sbSeq.size()) {
+                spaceDownIdx = i;
+            }
+            if (sbSeq[i].first == KEY_BACKSPACE && sbSeq[i].second == 1 && firstBkspDownIdx == sbSeq.size()) {
+                firstBkspDownIdx = i;
+            }
+        }
+        sawSpaceBeforeBksp = (spaceDownIdx < firstBkspDownIdx && firstBkspDownIdx < sbSeq.size());
+        EXPECT_BOOL_EQ(sawShiftUp, true);
+        EXPECT_BOOL_EQ(sawSpaceBeforeBksp, true);
+        pipeEm.forwardKeyEvent(KEY_LEFTSHIFT, 0);
+        (void)collectKeyPresses(pipeFd[0]);
+
+        // 5b. CtrlShiftU fallback MUST commit with KEY_SPACE (NEVER KEY_ENTER, so search/URL bars don't submit!)
+        pipeEm.emitDiff(1, U"đ", "đ", OutputMethod::CtrlShiftU, 0, AutocompleteFixMode::None, 0, false);
+        auto csuSeq = collectKeyPresses(pipeFd[0]);
+        bool hasEnter = false, hasSpaceCommit = false;
+        for (const auto& kv : csuSeq) {
+            if (kv.first == KEY_ENTER) hasEnter = true;
+            if (kv.first == KEY_SPACE && kv.second == 1) hasSpaceCommit = true;
+        }
+        EXPECT_BOOL_EQ(hasEnter, false);
+        EXPECT_BOOL_EQ(hasSpaceCommit, true);
+
+        pipeEm.shutdown();
+        ::close(pipeFd[0]);
+    }
 }
 
 } // namespace

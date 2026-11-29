@@ -212,7 +212,21 @@ bool DaemonServer::start(std::string* errorMsg) {
     // 1. Install XKB overlay (~/.config/xkb/symbols/us & types/level5)
     std::string xkbErr;
     const bool wasInstalled = isTest ? true : XkbOverlay::isOverlayInstalled();
+    overlayUpdatedOnStart_ = !wasInstalled;
+    waylandCompositorReloaded_ = false;
     if (!isTest) {
+        if (wasInstalled) {
+            std::ifstream prevSym(XkbOverlay::defaultXkbConfigDir() + "/symbols/us");
+            if (prevSym.is_open()) {
+                std::ostringstream buf;
+                buf << prevSym.rdbuf();
+                if (buf.str() != emitter_.xkbOverlay().generateSymbolsUs()) {
+                    overlayUpdatedOnStart_ = true;
+                }
+            } else {
+                overlayUpdatedOnStart_ = true;
+            }
+        }
         emitter_.xkbOverlay().installOverlayFiles("", &xkbErr);
     }
 
@@ -260,7 +274,7 @@ bool DaemonServer::start(std::string* errorMsg) {
     // On X11 (GNOME Xorg / KDE X11), X server does not read ~/.config/xkb at login, so xkbcomp must run every session.
     const bool wayland = XkbOverlay::isWaylandSession();
     if (!isTest) {
-        verifyAndEnsureXkbOverlay(!wasInstalled || !wayland, false);
+        verifyAndEnsureXkbOverlay(overlayUpdatedOnStart_ || !wayland, false);
         if (!wayland) {
             capture_.setExternalCapsLockHint(XkbOverlay::queryX11CapsLockState());
             // Guard against late desktop startup daemons (gsd-keyboard / kded) overwriting X11 keymap right after login.
@@ -482,6 +496,8 @@ bool DaemonServer::ReapplyXkbOverlay() {
     if (!emitter_.xkbOverlay().installOverlayFiles("", &err)) {
         return false;
     }
+    waylandCompositorReloaded_ = true;
+    overlayUpdatedOnStart_ = false;
     XkbOverlay::reloadCompositorXkb(backendToXkbHint(focusTracker_.activeBackend()));
     verifyAndEnsureXkbOverlay(false, true);
     return xkbOverlayVerified_;
@@ -586,9 +602,20 @@ void DaemonServer::verifyAndEnsureXkbOverlay(bool allowReload, bool notifyOnFail
 
     std::string missing;
     XkbLiveStatus status = XkbOverlay::probeX11KeymapStatus(&missing);
+    if (wayland && status == XkbLiveStatus::WaylandUnverifiedNoXDisplay &&
+        (allowReload || overlayUpdatedOnStart_) && !waylandCompositorReloaded_ &&
+        be != DesktopBackend::None) {
+        XkbOverlay::reloadCompositorXkb(hint);
+        waylandCompositorReloaded_ = true;
+        overlayUpdatedOnStart_ = false;
+        missing.clear();
+        status = XkbOverlay::probeX11KeymapStatus(&missing);
+    }
     if (status == XkbLiveStatus::InactiveOverlayMissing && allowReload) {
         if (wayland) {
             XkbOverlay::reloadCompositorXkb(hint);
+            waylandCompositorReloaded_ = true;
+            overlayUpdatedOnStart_ = false;
             std::this_thread::sleep_for(std::chrono::milliseconds(150));
             if (XkbOverlay::probeX11KeymapStatus(&missing) == XkbLiveStatus::InactiveOverlayMissing) {
                 XkbOverlay::applyX11XkbOverlay();
@@ -615,10 +642,12 @@ void DaemonServer::verifyAndEnsureXkbOverlay(bool allowReload, bool notifyOnFail
 
     // Native Wayland compositors read ~/.config/xkb directly even if XWayland probe failed or isn't up yet;
     // keep XkbKeymap enabled for native Wayland windows instead of forcing slow/incompatible fallbacks.
-    if (wayland && filesInstalled && status != XkbLiveStatus::ToolMissing) {
+    if (wayland && filesInstalled) {
         xkbOverlayVerified_ = false;
-        xkbDiagnosticNote_ = "XWayland thiếu: " + (missing.empty() ? "agrave" : missing) +
-                             " (Wayland thuần vẫn giữ XKB)";
+        xkbDiagnosticNote_ = (status == XkbLiveStatus::ToolMissing)
+            ? ((missing.empty() ? "Thiếu xkbcomp" : missing) + " (Wayland thuần vẫn giữ XKB)")
+            : ("XWayland thiếu: " + (missing.empty() ? "agrave" : missing) +
+               " (Wayland thuần vẫn giữ XKB)");
         capture_.setXkbFallbackMethod(-1);
         return;
     }

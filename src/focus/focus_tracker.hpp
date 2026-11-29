@@ -39,6 +39,8 @@ DesktopBackend detectDesktopBackend(
 
 const char* desktopBackendToString(DesktopBackend backend);
 
+bool isGnomeExtensionInfoActive(bool replyValid, int state, bool enabled);
+
 bool parseHyprlandActiveWindowLine(
     const std::string& line,
     std::string& outAppClass,

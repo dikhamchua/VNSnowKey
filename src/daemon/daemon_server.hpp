@@ -104,6 +104,8 @@ private:
     std::string lastVerifiedX11Display_;
     uint64_t xkbAutoHealCount_ = 0;
     bool sysSleepConnected_ = false;
+    bool overlayUpdatedOnStart_ = false;
+    bool waylandCompositorReloaded_ = false;
     bool xkbOverlayVerified_ = true;
     bool xkbFailureNotified_ = false;
     std::string xkbDiagnosticNote_;

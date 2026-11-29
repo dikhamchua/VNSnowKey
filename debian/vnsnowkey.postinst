@@ -10,39 +10,58 @@ if [ "$1" = "configure" ]; then
     udevadm control --reload-rules >/dev/null 2>&1 || true
     udevadm trigger --subsystem-match=misc --action=change >/dev/null 2>&1 || true
     udevadm trigger --subsystem-match=input --action=change >/dev/null 2>&1 || true
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+    fi
     if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ] && id "${SUDO_USER}" >/dev/null 2>&1; then
         if ! id -nG "${SUDO_USER}" | tr ' ' '\n' | grep -qx "input"; then
             usermod -aG input "${SUDO_USER}" >/dev/null 2>&1 || true
         fi
         SUDO_UID="$(id -u "${SUDO_USER}" 2>/dev/null || true)"
         if [ -n "${SUDO_UID}" ] && [ -S "/run/user/${SUDO_UID}/bus" ]; then
-            if command -v gnome-extensions >/dev/null 2>&1; then
-                runuser -u "${SUDO_USER}" -- env \
-                    XDG_RUNTIME_DIR="/run/user/${SUDO_UID}" \
-                    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${SUDO_UID}/bus" \
-                    gnome-extensions enable vnsnowkey-focus@vnsnowkey.org >/dev/null 2>&1 || true
-            fi
-            if command -v gsettings >/dev/null 2>&1; then
-                _cur_exts="$(runuser -u "${SUDO_USER}" -- env \
-                    XDG_RUNTIME_DIR="/run/user/${SUDO_UID}" \
-                    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${SUDO_UID}/bus" \
-                    gsettings get org.gnome.shell enabled-extensions 2>/dev/null || true)"
-                _new_exts=""
-                case "${_cur_exts}" in
-                    *"'vnsnowkey-focus@vnsnowkey.org'"*) ;;
-                    "@as []"|"[]") _new_exts="['vnsnowkey-focus@vnsnowkey.org']" ;;
-                    *"['"*"]"*) _new_exts="${_cur_exts%]}, 'vnsnowkey-focus@vnsnowkey.org']" ;;
-                esac
-                if [ -n "${_new_exts}" ]; then
+            for _uuid in vnsnowkey-focus@vnsnowkey.org appindicatorsupport@rgcjonas.gmail.com ubuntu-appindicators@ubuntu.com; do
+                if [ "${_uuid}" != "vnsnowkey-focus@vnsnowkey.org" ] && \
+                   [ ! -d "/usr/share/gnome-shell/extensions/${_uuid}" ]; then
+                    continue
+                fi
+                if command -v gnome-extensions >/dev/null 2>&1; then
                     runuser -u "${SUDO_USER}" -- env \
                         XDG_RUNTIME_DIR="/run/user/${SUDO_UID}" \
                         DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${SUDO_UID}/bus" \
-                        gsettings set org.gnome.shell enabled-extensions "${_new_exts}" >/dev/null 2>&1 || true
+                        gnome-extensions enable "${_uuid}" >/dev/null 2>&1 || true
                 fi
+                if command -v gsettings >/dev/null 2>&1; then
+                    _cur_exts="$(runuser -u "${SUDO_USER}" -- env \
+                        XDG_RUNTIME_DIR="/run/user/${SUDO_UID}" \
+                        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${SUDO_UID}/bus" \
+                        gsettings get org.gnome.shell enabled-extensions 2>/dev/null || true)"
+                    _new_exts=""
+                    case "${_cur_exts}" in
+                        *"'${_uuid}'"*) ;;
+                        "@as []"|"[]") _new_exts="['${_uuid}']" ;;
+                        *"['"*"]"*) _new_exts="${_cur_exts%]}, '${_uuid}']" ;;
+                    esac
+                    if [ -n "${_new_exts}" ]; then
+                        runuser -u "${SUDO_USER}" -- env \
+                            XDG_RUNTIME_DIR="/run/user/${SUDO_UID}" \
+                            DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${SUDO_UID}/bus" \
+                            gsettings set org.gnome.shell enabled-extensions "${_new_exts}" >/dev/null 2>&1 || true
+                    fi
+                    runuser -u "${SUDO_USER}" -- env \
+                        XDG_RUNTIME_DIR="/run/user/${SUDO_UID}" \
+                        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${SUDO_UID}/bus" \
+                        gsettings set org.gnome.shell disable-user-extensions false >/dev/null 2>&1 || true
+                fi
+            done
+            if command -v systemctl >/dev/null 2>&1; then
                 runuser -u "${SUDO_USER}" -- env \
                     XDG_RUNTIME_DIR="/run/user/${SUDO_UID}" \
                     DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${SUDO_UID}/bus" \
-                    gsettings set org.gnome.shell disable-user-extensions false >/dev/null 2>&1 || true
+                    systemctl --user daemon-reload >/dev/null 2>&1 || true
+                runuser -u "${SUDO_USER}" -- env \
+                    XDG_RUNTIME_DIR="/run/user/${SUDO_UID}" \
+                    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${SUDO_UID}/bus" \
+                    systemctl --user try-restart vnsnowkeyd.service vnsnowkey-gui.service >/dev/null 2>&1 || true
             fi
         fi
     fi

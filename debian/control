@@ -32,7 +32,8 @@ Recommends:
  libx11-6,
  libxfixes3,
  qt6-wayland,
- qt6-gtk-platformtheme
+ qt6-gtk-platformtheme,
+ wl-clipboard | xclip | xsel
 Description: Vietnamese Input Method for Linux Wayland and X11
  VNSnowKey is a Vietnamese Input Method (BambooEngine core, evdev + uinput +
  XKB 8-level overlay) supporting KDE Plasma, GNOME, Hyprland, Sway, and X11

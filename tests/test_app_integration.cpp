@@ -806,6 +806,184 @@ void testMultiDesktopFocusBackendsAndParsers() {
     }
 }
 
+void testCrossDesktopGnomeKdeAndBrowserParity() {
+    // 1. GNOME Shell Extension state check: enabled=true with state!=1 (before relogin / INITIALIZED=6)
+    //    MUST return false so X11/XWayland fallback & retry loop run cleanly!
+    EXPECT_BOOL_EQ(isGnomeExtensionInfoActive(true, 1, true), true);
+    EXPECT_BOOL_EQ(isGnomeExtensionInfoActive(true, 1, false), true);
+    EXPECT_BOOL_EQ(isGnomeExtensionInfoActive(true, 6, true), false);
+    EXPECT_BOOL_EQ(isGnomeExtensionInfoActive(true, 3, true), false);
+    EXPECT_BOOL_EQ(isGnomeExtensionInfoActive(true, 0, true), false);
+    EXPECT_BOOL_EQ(isGnomeExtensionInfoActive(false, 1, true), false);
+
+    // 2. Default Browser Profile Parity across Arch KDE, Fedora RPM/Flatpak, Ubuntu Snap/DEB
+    const Config defCfg = Config::createDefault();
+    for (const char* appClass : {
+             "firefox",
+             "org.mozilla.firefox",
+             "firefox_firefox",
+             "chromium",
+             "chromium_chromium",
+             "google-chrome",
+             "brave",
+             "com.brave.Browser",
+             "vivaldi",
+             "microsoft-edge",
+             "opera",
+             "epiphany",
+             "org.gnome.Epiphany",
+             "app.zen_browser.zen",
+             "librewolf",
+             "floorp",
+             "waterfox",
+         }) {
+        const AppProfile* prof = defCfg.findProfileForApp(appClass);
+        EXPECT_BOOL_EQ(prof != nullptr, true);
+        if (prof) {
+            EXPECT_BOOL_EQ(prof->autocompleteFix, true);
+            EXPECT_BOOL_EQ(prof->delayUs == 1200, true);
+        }
+    }
+
+    // 3. Simulated browser URL/search bar supporting both KeyDelete (FreshEnd/IM) and
+    //    SpaceBackspace (GNOME Wayland post-click) without corrupting autocomplete OR deleting trailing text!
+    struct DualModeUrlBar {
+        std::u32string text;
+        size_t cursor = 0;
+        size_t selEnd = 0;
+        std::u32string suggestion;
+
+        bool hasSelection() const { return selEnd > cursor; }
+        std::string utf8Text() const { return u32ToUtf8(text); }
+        void maybeAutofill() {
+            if (!suggestion.empty() && cursor == text.size() &&
+                suggestion.rfind(text, 0) == 0 && suggestion.size() > text.size()) {
+                text = suggestion;
+                selEnd = text.size();
+            }
+        }
+        void typeChar(char32_t c) {
+            if (hasSelection()) {
+                text.erase(cursor, selEnd - cursor);
+            }
+            text.insert(cursor, 1, c);
+            ++cursor;
+            selEnd = cursor;
+            maybeAutofill();
+        }
+        void pressSpace() {
+            if (hasSelection()) {
+                text.erase(cursor, selEnd - cursor);
+            }
+            text.insert(cursor, 1, U' ');
+            ++cursor;
+            selEnd = cursor;
+        }
+        void pressDelete() {
+            if (hasSelection()) {
+                text.erase(cursor, selEnd - cursor);
+                selEnd = cursor;
+            } else if (cursor < text.size()) {
+                text.erase(cursor, 1);
+                selEnd = cursor;
+            }
+        }
+        void pressBackspace() {
+            if (hasSelection()) {
+                text.erase(cursor, selEnd - cursor);
+                selEnd = cursor;
+            } else if (cursor > 0) {
+                text.erase(cursor - 1, 1);
+                --cursor;
+                selEnd = cursor;
+            }
+        }
+        void insertText(std::u32string_view s) {
+            if (hasSelection()) {
+                text.erase(cursor, selEnd - cursor);
+            }
+            text.insert(cursor, s);
+            cursor += s.size();
+            selEnd = cursor;
+            maybeAutofill();
+        }
+    };
+
+    auto applyDiffOnDualBar = [](DualModeUrlBar& bar, char32_t typedChar, const KeyActionDiff& diff, AutocompleteFixMode fixMode) {
+        if (diff.passThrough) {
+            bar.typeChar(typedChar);
+            return;
+        }
+        if (diff.backspaces > 0) {
+            if (fixMode == AutocompleteFixMode::KeyDelete) {
+                bar.pressDelete();
+            } else if (fixMode == AutocompleteFixMode::SpaceBackspace) {
+                bar.pressSpace();
+                bar.pressBackspace();
+            }
+        }
+        for (int i = 0; i < diff.backspaces; ++i) {
+            bar.pressBackspace();
+        }
+        bar.insertText(diff.textToEmit);
+    };
+
+    // 3a. Post-click GNOME Wayland URL bar ("d" -> "d[ocs.google.com]" -> "d") via SpaceBackspace => "đ"
+    {
+        DualModeUrlBar bar;
+        bar.suggestion = U"docs.google.com";
+        SessionProcessor sp;
+        SessionOptions opts;
+        opts.inputMethodName = "Telex";
+        sp.setOptions(opts);
+        applyDiffOnDualBar(bar, U'd', sp.processPrintableKey(U'd'), AutocompleteFixMode::SpaceBackspace);
+        EXPECT_STR_EQ(bar.utf8Text(), "docs.google.com");
+        EXPECT_BOOL_EQ(bar.hasSelection(), true);
+        applyDiffOnDualBar(bar, U'd', sp.processPrintableKey(U'd'), AutocompleteFixMode::SpaceBackspace);
+        EXPECT_STR_EQ(bar.utf8Text(), "đ");
+        EXPECT_BOOL_EQ(bar.hasSelection(), false);
+    }
+
+    // 3b. Multi-keystroke Vietnamese in post-click GNOME URL bar ("vieetj" with "vietnam.gov.vn") via SpaceBackspace => "việt"
+    {
+        DualModeUrlBar bar;
+        bar.suggestion = U"vietnam.gov.vn";
+        SessionProcessor sp;
+        SessionOptions opts;
+        opts.inputMethodName = "Telex";
+        sp.setOptions(opts);
+        for (char32_t c : std::u32string(U"vieetj")) {
+            applyDiffOnDualBar(bar, c, sp.processPrintableKey(c), AutocompleteFixMode::SpaceBackspace);
+        }
+        EXPECT_STR_EQ(bar.utf8Text(), "việt");
+    }
+
+    // 3c. Post-click mid-sentence insertion ("xin " + "[chào]") via SpaceBackspace MUST NOT delete 'c' of "chào"!
+    {
+        DualModeUrlBar bar;
+        bar.text = U"xin chào";
+        bar.cursor = 4;
+        bar.selEnd = 4;
+        SessionProcessor sp;
+        SessionOptions opts;
+        opts.inputMethodName = "Telex";
+        sp.setOptions(opts);
+        sp.onMouseClickWithoutReset();
+        for (char32_t c : std::u32string(U"tooi ")) {
+            applyDiffOnDualBar(bar, c, sp.processPrintableKey(c), AutocompleteFixMode::SpaceBackspace);
+        }
+        EXPECT_STR_EQ(bar.utf8Text(), "xin tôi chào");
+    }
+
+    // 4. Config v6->v7 browser migration guarantees 1200us pacing and new browsers without duplicates
+    Config v6Cfg = Config::fromToml(
+        "[general]\nconfig_version = 6\n"
+        "[[app_profiles]]\napp_class = \"firefox\"\nmode = \"default\"\ndelay_us = 1200\nautocomplete_fix = true\n");
+    EXPECT_BOOL_EQ(v6Cfg.configVersion == Config::kCurrentConfigVersion, true);
+    const AppProfile* zenProf = v6Cfg.findProfileForApp("zen");
+    EXPECT_BOOL_EQ(zenProf != nullptr && zenProf->autocompleteFix && zenProf->delayUs == 1200, true);
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -818,6 +996,7 @@ int main(int argc, char* argv[]) {
     testKWinFocusTrackerAndPerAppLanguageMemory();
     testGameModeSystemSignalFusionAndMonitor(tmpDir);
     testMultiDesktopFocusBackendsAndParsers();
+    testCrossDesktopGnomeKdeAndBrowserParity();
 
     std::filesystem::remove_all(tmpDir);
     std::cout << "Multi-App Widget, URL Bar & Focus Tracker Tests Summary: "

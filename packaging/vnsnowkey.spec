@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           vnsnowkey
-Version:        2.0.2
+Version:        2.0.3
 Release:        1
 Summary:        Vietnamese Input Method for Linux Wayland and X11
 
@@ -27,11 +27,12 @@ BuildRequires:  /usr/bin/dbus-run-session
 
 Requires:       udev
 Requires:       xkeyboard-config
+Requires:       xkbcomp
 Requires:       kmod
 Requires:       libX11
 Requires:       libXfixes
-Recommends:     xkbcomp
 Recommends:     setxkbmap
+Recommends:     wl-clipboard
 Recommends:     qt6-qtwayland
 Recommends:     (gnome-shell-extension-appindicator if gnome-shell)
 
@@ -62,6 +63,9 @@ fi
 udevadm control --reload-rules >/dev/null 2>&1 || true
 udevadm trigger --subsystem-match=misc --action=change >/dev/null 2>&1 || true
 udevadm trigger --subsystem-match=input --action=change >/dev/null 2>&1 || true
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
 if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ] && id "${SUDO_USER}" >/dev/null 2>&1; then
     if ! id -nG "${SUDO_USER}" | tr ' ' '\n' | grep -qx "input"; then
         usermod -aG input "${SUDO_USER}" >/dev/null 2>&1 || true
@@ -98,6 +102,16 @@ if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ] && id "${SUDO_USER}" 
                     gsettings set org.gnome.shell disable-user-extensions false >/dev/null 2>&1 || true
             fi
         done
+        if command -v systemctl >/dev/null 2>&1; then
+            runuser -u "${SUDO_USER}" -- env \
+                XDG_RUNTIME_DIR="/run/user/${SUDO_UID}" \
+                DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${SUDO_UID}/bus" \
+                systemctl --user daemon-reload >/dev/null 2>&1 || true
+            runuser -u "${SUDO_USER}" -- env \
+                XDG_RUNTIME_DIR="/run/user/${SUDO_UID}" \
+                DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${SUDO_UID}/bus" \
+                systemctl --user try-restart vnsnowkeyd.service vnsnowkey-gui.service >/dev/null 2>&1 || true
+        fi
     fi
 fi
 echo "==> VNSnowKey has been installed."
@@ -129,6 +143,10 @@ echo "       - KDE Plasma:    System Settings -> Keyboard -> Virtual Keyboard ->
 %{_datadir}/icons/hicolor/scalable/status/vnsnowkey-en-symbolic.svg
 
 %changelog
+* Sun Nov 29 2026 VNSnowKey Contributors <vnsnowkey@localhost> - 2.0.3-1
+- Synchronize GNOME Wayland (Fedora/Ubuntu) search/URL bar pacing (SpaceBackspace flush settle, KEY_SPACE Ctrl+Shift+U commit), strict active extension state check, startup Wayland XKB reload, and auto try-restart services across RPM/DEB/Arch.
+- Expand browser defaults (Zen, LibreWolf, Floorp, Waterfox) via Config v7 and upgrade cross-desktop automated test suites.
+
 * Sun Nov 29 2026 VNSnowKey Contributors <vnsnowkey@localhost> - 2.0.2-1
 - Default browser profiles to 1200us frame pacing (v5->v6 migration) and add 2ms selection-cancel flush separation for Fedora/Ubuntu GNOME Wayland Firefox/Chromium search bars.
 - Support SpaceBackspace fallback when activeAppClass is empty (e.g. GNOME Wayland prior to relogin).

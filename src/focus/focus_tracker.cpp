@@ -393,6 +393,13 @@ bool FocusTracker::isDesktopMonitorActive() const {
     return running_.load();
 }
 
+bool isGnomeExtensionInfoActive(bool replyValid, int state, bool /*enabled*/) {
+    // GNOME Shell ExtensionState: 1 == ENABLED / ACTIVE.
+    // Ignore 'enabled' alone because newly installed extensions report enabled=true
+    // with state!=1 (e.g. INITIALIZED) until logout/login and emit no focus signals.
+    return replyValid && state == 1;
+}
+
 bool FocusTracker::startGnomeExtension() {
     QDBusInterface gnomeExt(
         QStringLiteral("org.gnome.Shell.Extensions"),
@@ -407,8 +414,10 @@ bool FocusTracker::startGnomeExtension() {
         QDBusReply<QVariantMap> rep = gnomeExt.call(QStringLiteral("GetExtensionInfo"), QString::fromUtf8(kGnomeExtUuid));
         if (!rep.isValid()) return false;
         const QVariantMap info = rep.value();
-        // GNOME Shell ExtensionState: 1 == ENABLED / ACTIVE
-        return info.value(QStringLiteral("state")).toInt() == 1 || info.value(QStringLiteral("enabled")).toBool();
+        return isGnomeExtensionInfoActive(
+            true,
+            info.value(QStringLiteral("state")).toInt(),
+            info.value(QStringLiteral("enabled")).toBool());
     };
 
     if (checkEnabled()) {

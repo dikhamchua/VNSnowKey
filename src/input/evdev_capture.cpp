@@ -1356,7 +1356,8 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
     if (anyCtrl || anyAlt || anyMeta) {
         processor_.reset();
         if ((anyCtrl && !anyAlt && !anyMeta &&
-             (code == KEY_L || code == KEY_T || code == KEY_K || code == KEY_N || code == KEY_A || code == KEY_END)) ||
+             (code == KEY_L || code == KEY_T || code == KEY_K || code == KEY_E ||
+              code == KEY_N || code == KEY_A || code == KEY_END)) ||
             (anyAlt && !anyCtrl && !anyMeta && code == KEY_D)) {
             editLocation_ = EditLocation::FreshEnd;
             imContextValid_ = false;

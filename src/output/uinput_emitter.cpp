@@ -436,10 +436,11 @@ void UinputEmitter::emitViaCtrlShiftU(
             }
         }
 
-        // Commit with Enter
-        appendKey(batch, KEY_ENTER, 1);
+        // Commit ISO 14755 hex sequence with Space instead of Enter so search/URL bars
+        // never submit queries when CtrlShiftU fallback is active (GTK/IBus/ISO 14755).
+        appendKey(batch, KEY_SPACE, 1);
         appendSyn(batch);
-        appendKey(batch, KEY_ENTER, 0);
+        appendKey(batch, KEY_SPACE, 0);
         appendSyn(batch);
     }
 
@@ -581,7 +582,7 @@ void UinputEmitter::emitDiff(
         flushBatch(batch, effectiveDelayUs);
         batch.clear();
         if (!isCustomFd_) {
-            std::this_thread::sleep_for(std::chrono::microseconds(2000));
+            std::this_thread::sleep_for(std::chrono::microseconds(3500));
         }
     } else if (autocompleteFixMode == AutocompleteFixMode::SpaceBackspace && backspaces > 0) {
         appendKey(batch, KEY_SPACE, 1);
@@ -591,12 +592,17 @@ void UinputEmitter::emitDiff(
         flushBatch(batch, effectiveDelayUs);
         batch.clear();
         if (!isCustomFd_) {
-            std::this_thread::sleep_for(std::chrono::microseconds(2000));
+            std::this_thread::sleep_for(std::chrono::microseconds(6000));
         }
         appendKey(batch, KEY_BACKSPACE, 1);
         appendSyn(batch);
         appendKey(batch, KEY_BACKSPACE, 0);
         appendSyn(batch);
+        flushBatch(batch, effectiveDelayUs);
+        batch.clear();
+        if (!isCustomFd_) {
+            std::this_thread::sleep_for(std::chrono::microseconds(2500));
+        }
     }
 
     for (int i = 0; i < backspaces; ++i) {

@@ -1514,6 +1514,76 @@ int main(int argc, char* argv[]) {
                        ctrlLKeys[1] == KEY_BACKSPACE,
                        true);
         EXPECT_STR_EQ(u32ToUtf8(screen.text), "đ");
+
+        // 8b-10g. Physical Shift held ("D" + "D" -> "Đ") after BTN_LEFT click in Firefox URL bar
+        // must use SpaceBackspace without leaking Shift and yield exact uppercase "Đ".
+        virtMouse.emitKey(BTN_LEFT, 1);
+        virtMouse.emitKey(BTN_LEFT, 0);
+        drainDaemonOutput(outEvFd, screen, 15);
+        screen.clear();
+        virtKbd.emitKey(KEY_LEFTSHIFT, 1);
+        virtKbd.tapKey(KEY_D);
+        drainDaemonOutput(outEvFd, screen, 15);
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "D");
+        virtKbd.tapKey(KEY_D);
+        virtKbd.emitKey(KEY_LEFTSHIFT, 0);
+        drainDaemonOutput(outEvFd, screen, 40);
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "Đ");
+
+        // 8b-10h. Firefox Ctrl+E (focus search box) / Alt+D / Ctrl+K reset cleanly to FreshEnd (KEY_DELETE)
+        virtKbd.emitKey(KEY_LEFTCTRL, 1);
+        virtKbd.tapKey(KEY_E);
+        virtKbd.emitKey(KEY_LEFTCTRL, 0);
+        drainDaemonOutput(outEvFd, screen, 15);
+        screen.clear();
+        typePhysicalString("d");
+        virtKbd.tapKey(KEY_D);
+        std::vector<uint16_t> ctrlEKeys;
+        auto ctrlEDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(80);
+        while (std::chrono::steady_clock::now() < ctrlEDeadline) {
+            pollfd pfd{outEvFd, POLLIN, 0};
+            if (::poll(&pfd, 1, 20) <= 0) break;
+            input_event evs[64];
+            ssize_t rd = ::read(outEvFd, evs, sizeof(evs));
+            if (rd <= 0) break;
+            size_t count = static_cast<size_t>(rd) / sizeof(input_event);
+            for (size_t i = 0; i < count; ++i) {
+                if (evs[i].type == EV_KEY) {
+                    screen.onEvdevKey(evs[i].code, evs[i].value);
+                    if (evs[i].value == 1) ctrlEKeys.push_back(evs[i].code);
+                }
+            }
+            ctrlEDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(15);
+        }
+        EXPECT_BOOL_EQ(ctrlEKeys.size() >= 2 &&
+                       ctrlEKeys[0] == KEY_DELETE &&
+                       ctrlEKeys[1] == KEY_BACKSPACE,
+                       true);
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "đ");
+
+        // 8b-10i. Ubuntu Snap ("firefox_firefox") & GNOME Web ("org.gnome.Epiphany") focus parity:
+        // both must resolve browser profile (SpaceBackspace after BTN_LEFT, KeyDelete after Ctrl+L).
+        runCmd("dbus-send --session --type=method_call --dest=org.vnsnowkey.Daemon /org/vnsnowkey/Daemon "
+               "org.vnsnowkey.Daemon.NotifyWindowFocus string:\"firefox_firefox\" string:\"firefox\" "
+               "string:\"Mozilla Firefox\" string:\"w_snap_ff\"");
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        virtMouse.emitKey(BTN_LEFT, 1);
+        virtMouse.emitKey(BTN_LEFT, 0);
+        drainDaemonOutput(outEvFd, screen, 15);
+        screen.clear();
+        typePhysicalString("timf");
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "tìm");
+
+        runCmd("dbus-send --session --type=method_call --dest=org.vnsnowkey.Daemon /org/vnsnowkey/Daemon "
+               "org.vnsnowkey.Daemon.NotifyWindowFocus string:\"org.gnome.Epiphany\" string:\"epiphany\" "
+               "string:\"GNOME Web\" string:\"w_epiphany\"");
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        virtMouse.emitKey(BTN_LEFT, 1);
+        virtMouse.emitKey(BTN_LEFT, 0);
+        drainDaemonOutput(outEvFd, screen, 15);
+        screen.clear();
+        typePhysicalString("vieetj");
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "việt");
     }
 
     // 9. Test SIGTERM Clean Exit (daemon must exit cleanly)

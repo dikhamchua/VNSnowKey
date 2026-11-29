@@ -632,6 +632,12 @@ bool XkbOverlay::detectActiveKeyboardLayout(std::string& outLayout, std::string&
     XkbCompositorHint effHint = detectCompositorFromEnv(hint);
     if (effHint == XkbCompositorHint::GnomeShell && hasExecutableInPath("gsettings")) {
         std::string gsOut;
+        if (runPipeRead("gsettings get org.gnome.desktop.input-sources mru-sources 2>/dev/null", gsOut)) {
+            if (parseGnomeInputSources(gsOut, outLayout, outVariant)) {
+                return true;
+            }
+        }
+        gsOut.clear();
         if (runPipeRead("gsettings get org.gnome.desktop.input-sources sources 2>/dev/null", gsOut)) {
             if (parseGnomeInputSources(gsOut, outLayout, outVariant)) {
                 return true;

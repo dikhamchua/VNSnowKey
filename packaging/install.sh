@@ -319,6 +319,9 @@ if command -v gnome-shell >/dev/null 2>&1; then
     if [ "${FAMILY}" = "fedora" ] || [ -d "/usr/share/gnome-shell/extensions/appindicatorsupport@rgcjonas.gmail.com" ]; then
         enable_gnome_extension "appindicatorsupport@rgcjonas.gmail.com"
     fi
+    if [ -d "/usr/share/gnome-shell/extensions/ubuntu-appindicators@ubuntu.com" ]; then
+        enable_gnome_extension "ubuntu-appindicators@ubuntu.com"
+    fi
     case "${XDG_CURRENT_DESKTOP:-}" in
         *GNOME*|*gnome*)
             if [ "${DRY_RUN}" -eq 0 ] && command -v gnome-extensions >/dev/null 2>&1; then

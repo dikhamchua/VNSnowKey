@@ -156,7 +156,7 @@ Config Config::createDefault() {
 
     // 2. Browsers: autocompleteFix = true + 1200us pacing so GTK/Wayland/Mutter/XWayland browsers
     //    never coalesce autocomplete-cancel keys (KEY_DELETE / Space+Backspace) with subsequent Backspaces.
-    for (const char* browser : {"firefox", "chromium", "google-chrome", "brave", "vivaldi", "microsoft-edge", "opera", "epiphany"}) {
+    for (const char* browser : {"firefox", "chromium", "google-chrome", "brave", "vivaldi", "microsoft-edge", "opera", "epiphany", "zen", "librewolf", "floorp", "waterfox"}) {
         AppProfile prof;
         prof.appClass = browser;
         prof.mode = AppMode::Default;
@@ -633,6 +633,28 @@ Config Config::fromToml(std::string_view tomlText) {
             if (isDefaultBrowser(prof.appClass) && prof.mode == AppMode::Default &&
                 !prof.useCustomOutputMethod && prof.delayUs == 0) {
                 prof.delayUs = 1200;
+            }
+        }
+    }
+    if (parsedConfigVersion < 7) {
+        for (const char* b : {"zen", "librewolf", "floorp", "waterfox"}) {
+            bool exists = false;
+            for (auto& prof : cfg.appProfiles) {
+                if (prof.appClass == b) {
+                    exists = true;
+                    if (prof.mode == AppMode::Default && !prof.useCustomOutputMethod && prof.delayUs == 0) {
+                        prof.delayUs = 1200;
+                    }
+                    break;
+                }
+            }
+            if (!exists) {
+                AppProfile prof;
+                prof.appClass = b;
+                prof.mode = AppMode::Default;
+                prof.delayUs = 1200;
+                prof.autocompleteFix = true;
+                cfg.appProfiles.push_back(prof);
             }
         }
     }

@@ -1,3 +1,11 @@
+vnsnowkey (2.0.3) unstable; urgency=medium
+
+  * Synchronize Fedora/Ubuntu GNOME Wayland search/URL bar handling (6ms Space + 2.5ms Backspace flush settle, Space commit for Ctrl+Shift+U fallback, Ctrl+E browser search reset, and Config v7 browser profiles).
+  * Enforce strict GNOME extension ACTIVE state check, Wayland XKB startup reload without requiring XWayland, Require xkbcomp on RPM, and auto try-restart vnsnowkeyd/vnsnowkey-gui services in DEB/RPM/Arch post-install scripts.
+  * Upgrade automated test suites for cross-desktop KDE/GNOME/Snap/Flatpak parity.
+
+ -- VNSnowKey Contributors <vnsnowkey@localhost>  Sun, 29 Nov 2026 13:43:00 +0700
+
 vnsnowkey (2.0.2) unstable; urgency=medium
 
   * Enforce 1200us browser output pacing by default (v5->v6 config migration) and 2ms flush separation after autocomplete cancellation keys so Firefox/Chromium on GNOME Wayland (Fedora/Ubuntu) cleanly handle search/URL bar suggestions.

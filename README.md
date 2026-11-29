@@ -1,7 +1,7 @@
 # VNSnowKey — Bộ gõ Tiếng Việt cho Linux (Wayland & X11)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Release: 2.0.2](https://img.shields.io/badge/Release-2.0.2-success.svg)](https://github.com/hotantruyen/VNSnowKey/releases)
+[![Release: 2.0.3](https://img.shields.io/badge/Release-2.0.3-success.svg)](https://github.com/hotantruyen/VNSnowKey/releases)
 [![Platform: Linux](https://img.shields.io/badge/Platform-Arch%20%7C%20Ubuntu%20%7C%20Debian%20%7C%20Fedora%20%7C%20openSUSE-lightgrey.svg)](docs/INSTALL.md)
 
 **VNSnowKey** là bộ gõ tiếng Việt mã nguồn mở dành cho Linux, hỗ trợ toàn diện **KDE Plasma, GNOME Shell, Hyprland, Sway, XFCE và X11** trên các bản phân phối phổ biến (**Arch Linux, Ubuntu, Debian, Fedora, openSUSE**).
@@ -82,23 +82,23 @@ Script sẽ tự động nhận diện distro, kiểm tra checksum SHA-256, cài
 
 #### Arch Linux / Manjaro / CachyOS / EndeavourOS
 ```bash
-sudo pacman -U vnsnowkey-2.0.2-x86_64.pkg.tar.zst
+sudo pacman -U vnsnowkey-2.0.3-x86_64.pkg.tar.zst
 ```
 
 #### Ubuntu 24.04+ / Debian 12+ / Linux Mint / Pop!_OS
 ```bash
 sudo apt update
-sudo apt install --reinstall ./vnsnowkey_2.0.2_amd64.deb
+sudo apt install --reinstall ./vnsnowkey_2.0.3_amd64.deb
 ```
 
 #### Fedora 41+
 ```bash
-sudo dnf install ./vnsnowkey-2.0.2-x86_64.rpm
+sudo dnf install ./vnsnowkey-2.0.3-x86_64.rpm
 ```
 
 #### openSUSE Tumbleweed
 ```bash
-sudo zypper install --allow-unsigned-rpm ./vnsnowkey-2.0.2-x86_64.rpm
+sudo zypper install --allow-unsigned-rpm ./vnsnowkey-2.0.3-x86_64.rpm
 ```
 
 ---
@@ -198,7 +198,7 @@ Mở giao diện cài đặt từ menu ứng dụng hoặc nhấp chuột phải
 - Xem nhật ký hoạt động thời gian thực (`log`), hỗ trợ kiểm tra phát hiện lỗi nhanh chóng.
 
 ### 7. Giới thiệu
-- Hiển thị phiên bản hiện tại (**v2.0.2**), tác giả phát triển (**Hồ Tấn Truyền**), và giấy phép mã nguồn mở **GPL-3.0-or-later**.
+- Hiển thị phiên bản hiện tại (**v2.0.3**), tác giả phát triển (**Hồ Tấn Truyền**), và giấy phép mã nguồn mở **GPL-3.0-or-later**.
 - Nút **Kiểm tra cập nhật mới**: Tự động kết nối tới GitHub Releases để thông báo khi có phiên bản mới hơn.
 
 ---

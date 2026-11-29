@@ -60,7 +60,7 @@ TrayController::TrayController(SettingsWindow* settingsWin, QObject* parent)
             this, &TrayController::onToggleLanguage);
     connect(sniBackend_, &SniTrayBackend::hostAvailabilityChanged, this, [this](bool active) {
         if (!trayIcon_) return;
-        if (active) {
+        if (active || gnomePanelTrayActive_) {
             trayIcon_->hide();
         } else {
             trayIcon_->show();
@@ -81,9 +81,9 @@ TrayController::TrayController(SettingsWindow* settingsWin, QObject* parent)
     refreshFromDaemon();
 #ifndef VNSNOWKEY_HAVE_KF6_SNI
     sniBackend_->notifyMenuUpdated();
-    if (!sniBackend_->isHostActive()) {
-        trayIcon_->show();
-    }
+    // Do NOT call trayIcon_->show() eagerly in constructor: on KDE Plasma 6, Qt's QSystemTrayIcon
+    // creates a competing KStatusNotifierItem via KDEPlatformTheme before SniTrayBackend finishes
+    // registering on tick 0. hostAvailabilityChanged(false) reveals trayIcon_ only if no watcher exists.
 #endif
 
     pollTimer_ = new QTimer(this);
@@ -311,7 +311,20 @@ void TrayController::refreshFromDaemon() {
         else if (k == QStringLiteral("input_method")) currentInputMethod_ = v;
         else if (k == QStringLiteral("charset")) currentCharset_ = v;
         else if (k == QStringLiteral("safe_mode")) safeMode_ = (v == QStringLiteral("true"));
+        else if (k == QStringLiteral("gnome_panel_tray")) gnomePanelTrayActive_ = (v == QStringLiteral("true"));
     }
+#ifdef VNSNOWKEY_HAVE_KF6_SNI
+    if (sni_) {
+        sni_->setStatus(gnomePanelTrayActive_ ? KStatusNotifierItem::Passive : KStatusNotifierItem::Active);
+    }
+#else
+    if (sniBackend_) {
+        sniBackend_->setSuppressed(gnomePanelTrayActive_);
+    }
+    if (trayIcon_ && gnomePanelTrayActive_) {
+        trayIcon_->hide();
+    }
+#endif
     updateVisuals();
 }
 
@@ -326,6 +339,9 @@ void TrayController::onStateChanged(
     currentInputMethod_ = inputMethod;
     currentCharset_ = outputCharset;
     safeMode_ = safeMode;
+    if (qgetenv("XDG_CURRENT_DESKTOP").toLower().contains("gnome")) {
+        QTimer::singleShot(0, this, &TrayController::refreshFromDaemon);
+    }
     updateVisuals();
     if (settingsWin_) {
         settingsWin_->updateDaemonLiveStatus(currentMode_, currentInputMethod_, safeMode_);
@@ -382,8 +398,12 @@ void TrayController::updateVisuals() {
         }
     }
 
-    const QString subTitle = QStringLiteral("Chế độ: %1 | Kiểu gõ: %2 | Bảng mã: %3\nClick trái để chuyển ngôn ngữ VI/EN")
-                                 .arg(modeLabel, currentInputMethod_, currentCharset_);
+    const QByteArray curDesktop = qgetenv("XDG_CURRENT_DESKTOP").toLower();
+    const QString clickHint = curDesktop.contains("gnome")
+        ? QStringLiteral("Click giữa hoặc mở menu để đổi VI/EN")
+        : QStringLiteral("Click trái để chuyển ngôn ngữ VI/EN");
+    const QString subTitle = QStringLiteral("Chế độ: %1 | Kiểu gõ: %2 | Bảng mã: %3\n%4")
+                                 .arg(modeLabel, currentInputMethod_, currentCharset_, clickHint);
 #ifdef VNSNOWKEY_HAVE_KF6_SNI
     sni_->setToolTip(icon, QStringLiteral("VNSnowKey — Bộ gõ Tiếng Việt"), subTitle);
 #else

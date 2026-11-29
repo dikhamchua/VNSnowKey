@@ -1584,6 +1584,94 @@ int main(int argc, char* argv[]) {
         screen.clear();
         typePhysicalString("vieetj");
         EXPECT_STR_EQ(u32ToUtf8(screen.text), "việt");
+
+        // 8b-10j. Fedora KDE Flatpak Chrome ("com.google.Chrome") + Ctrl+W after MidText:
+        // must still recover PostClickFirstWord SpaceBackspace and resolve to browser profile (no "dđ").
+        runCmd("dbus-send --session --type=method_call --dest=org.vnsnowkey.Daemon /org/vnsnowkey/Daemon "
+               "org.vnsnowkey.Daemon.NotifyWindowFocus string:\"com.google.Chrome\" string:\"chrome\" "
+               "string:\"Google Chrome\" string:\"w_chrome_fp\"");
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        // Move to MidText via Down arrow, then Ctrl+W (close tab) -> must allow SpaceBackspace on next word!
+        virtKbd.tapKey(KEY_DOWN);
+        virtKbd.emitKey(KEY_LEFTCTRL, 1);
+        virtKbd.tapKey(KEY_W);
+        virtKbd.emitKey(KEY_LEFTCTRL, 0);
+        drainDaemonOutput(outEvFd, screen, 15);
+        screen.clear();
+        typePhysicalString("d");
+        virtKbd.tapKey(KEY_D);
+        std::vector<uint16_t> chromeFpKeys;
+        auto fpDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(80);
+        while (std::chrono::steady_clock::now() < fpDeadline) {
+            pollfd pfd{outEvFd, POLLIN, 0};
+            if (::poll(&pfd, 1, 20) <= 0) break;
+            input_event evs[64];
+            ssize_t rd = ::read(outEvFd, evs, sizeof(evs));
+            if (rd <= 0) break;
+            size_t count = static_cast<size_t>(rd) / sizeof(input_event);
+            for (size_t i = 0; i < count; ++i) {
+                if (evs[i].type == EV_KEY) {
+                    screen.onEvdevKey(evs[i].code, evs[i].value);
+                    if (evs[i].value == 1) chromeFpKeys.push_back(evs[i].code);
+                }
+            }
+            fpDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(15);
+        }
+        EXPECT_BOOL_EQ(chromeFpKeys.size() >= 3 &&
+                       chromeFpKeys[0] == KEY_SPACE &&
+                       chromeFpKeys[1] == KEY_BACKSPACE &&
+                       chromeFpKeys[2] == KEY_BACKSPACE,
+                       true);
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "đ");
+
+        // 8b-10k. Post-click "tim " (Space transitions to MidText) followed by full Backspace
+        // erase back to start recovers PostClickFirstWord SpaceBackspace for the next search word ("dd" -> "đ").
+        virtMouse.emitKey(BTN_LEFT, 1);
+        virtMouse.emitKey(BTN_LEFT, 0);
+        drainDaemonOutput(outEvFd, screen, 15);
+        screen.clear();
+        typePhysicalString("tim ");
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "tim ");
+        for (int b = 0; b < 4; ++b) {
+            virtKbd.tapKey(KEY_BACKSPACE);
+        }
+        drainDaemonOutput(outEvFd, screen, 20);
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "");
+        typePhysicalString("d");
+        virtKbd.tapKey(KEY_D);
+        std::vector<uint16_t> recoveredKeys;
+        auto recDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(80);
+        while (std::chrono::steady_clock::now() < recDeadline) {
+            pollfd pfd{outEvFd, POLLIN, 0};
+            if (::poll(&pfd, 1, 20) <= 0) break;
+            input_event evs[64];
+            ssize_t rd = ::read(outEvFd, evs, sizeof(evs));
+            if (rd <= 0) break;
+            size_t count = static_cast<size_t>(rd) / sizeof(input_event);
+            for (size_t i = 0; i < count; ++i) {
+                if (evs[i].type == EV_KEY) {
+                    screen.onEvdevKey(evs[i].code, evs[i].value);
+                    if (evs[i].value == 1) recoveredKeys.push_back(evs[i].code);
+                }
+            }
+            recDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(15);
+        }
+        EXPECT_BOOL_EQ(recoveredKeys.size() >= 3 &&
+                       recoveredKeys[0] == KEY_SPACE &&
+                       recoveredKeys[1] == KEY_BACKSPACE &&
+                       recoveredKeys[2] == KEY_BACKSPACE,
+                       true);
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "đ");
+
+        // 8b-10l. NotifyGnomePanelTray D-Bus state sync across GNOME extension & GUI tray controller
+        runCmd("dbus-send --session --type=method_call --dest=org.vnsnowkey.Daemon /org/vnsnowkey/Daemon "
+               "org.vnsnowkey.Daemon.NotifyGnomePanelTray boolean:true");
+        std::string gnomeTrayOn = runCmd("./build/vnsnowkey ctl status");
+        EXPECT_BOOL_EQ(gnomeTrayOn.find("\"gnome_panel_tray_active\":true") != std::string::npos, true);
+        runCmd("dbus-send --session --type=method_call --dest=org.vnsnowkey.Daemon /org/vnsnowkey/Daemon "
+               "org.vnsnowkey.Daemon.NotifyGnomePanelTray boolean:false");
+        std::string gnomeTrayOff = runCmd("./build/vnsnowkey ctl status");
+        EXPECT_BOOL_EQ(gnomeTrayOff.find("\"gnome_panel_tray_active\":false") != std::string::npos, true);
     }
 
     // 9. Test SIGTERM Clean Exit (daemon must exit cleanly)

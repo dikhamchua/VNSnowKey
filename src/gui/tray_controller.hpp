@@ -70,6 +70,7 @@ private:
     QString currentCharset_ = QStringLiteral("Unicode");
     bool safeMode_ = false;
     bool daemonOnline_ = false;
+    bool gnomePanelTrayActive_ = false;
 
     QAction* statusHeaderAction_ = nullptr;
     QAction* toggleLangAction_ = nullptr;

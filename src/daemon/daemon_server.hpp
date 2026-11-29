@@ -61,6 +61,7 @@ public Q_SLOTS:
     void NotifyDesktopCursorVisible(bool visible);
     void NotifyInputMethodState(bool active, bool bridgeAlive);
     void NotifyInputContext(bool hasContext, bool hasSelection, bool hasTextAfterCursor, bool isUrlBar);
+    void NotifyGnomePanelTray(bool active);
     QString RunDiagnostics();
     void Quit();
 
@@ -75,6 +76,7 @@ Q_SIGNALS:
 private Q_SLOTS:
     void onKWinTextInputChanged();
     void onImBridgeServiceUnregistered(const QString& serviceName);
+    void onGnomePanelTrayServiceUnregistered(const QString& serviceName);
     void onKeyboardHotplug();
     void onXkbMappingChanged();
     void onXkbWatchdogTimer();
@@ -100,10 +102,12 @@ private:
     FocusTracker focusTracker_;
     GameModeMonitor gameModeMonitor_;
     QDBusServiceWatcher imBridgeWatcher_;
+    QDBusServiceWatcher gnomePanelTrayWatcher_;
     QTimer xkbWatchdogTimer_;
     std::string lastVerifiedX11Display_;
     uint64_t xkbAutoHealCount_ = 0;
     bool sysSleepConnected_ = false;
+    bool gnomePanelTrayActive_ = false;
     bool overlayUpdatedOnStart_ = false;
     bool waylandCompositorReloaded_ = false;
     bool xkbOverlayVerified_ = true;

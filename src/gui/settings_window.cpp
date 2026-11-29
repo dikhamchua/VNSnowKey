@@ -1158,7 +1158,7 @@ QWidget* SettingsWindow::createDiagnosticsPage() {
     diagBox->addWidget(diagnosticsOutputEdit_, 1);
 
     auto* botRow = new QHBoxLayout();
-    auto* verLbl = new QLabel(QStringLiteral("<b>VNSnowKey v2.0.3</b> (GPLv3) · Engine: BambooEngine Core (MIT)"), page);
+    auto* verLbl = new QLabel(QStringLiteral("<b>VNSnowKey v2.0.4</b> (GPLv3) · Engine: BambooEngine Core (MIT)"), page);
     auto* refreshDiagBtn = new QPushButton(QStringLiteral("Kiểm tra lại"), page);
     connect(refreshDiagBtn, &QPushButton::clicked, this, &SettingsWindow::onRefreshDiagnostics);
     botRow->addWidget(verLbl, 1);
@@ -1204,7 +1204,7 @@ QWidget* SettingsWindow::createAboutPage() {
     updateBox->setSpacing(8);
 
     auto* updateRow = new QHBoxLayout();
-    versionLabel_ = new QLabel(QStringLiteral("<b>Phiên bản hiện tại:</b> v2.0.3"), page);
+    versionLabel_ = new QLabel(QStringLiteral("<b>Phiên bản hiện tại:</b> v2.0.4"), page);
     checkUpdateBtn_ = new QPushButton(QStringLiteral("Kiểm tra bản cập nhật mới"), page);
     checkUpdateBtn_->setCursor(Qt::PointingHandCursor);
     connect(checkUpdateBtn_, &QPushButton::clicked, this, &SettingsWindow::onCheckUpdateClicked);
@@ -1254,7 +1254,17 @@ void SettingsWindow::loadConfigIntoUi() {
     baselineConfig_ = collectDraftFromUi();
     config_ = baselineConfig_;
     lastAutostartState_ = config_.autostart;
-    syncSystemdAutostart(config_.autostart, false);
+    bool needSelfHealAutostart = false;
+    if (config_.autostart &&
+        qgetenv("QT_QPA_PLATFORM") != QByteArrayLiteral("offscreen") &&
+        qgetenv("VNSNOWKEY_ONLY_DEVICES").isEmpty()) {
+        const QString wantsDir = QDir::homePath() + QStringLiteral("/.config/systemd/user/graphical-session.target.wants");
+        if (!QFileInfo::exists(wantsDir + QStringLiteral("/vnsnowkeyd.service")) ||
+            !QFileInfo::exists(wantsDir + QStringLiteral("/vnsnowkey-gui.service"))) {
+            needSelfHealAutostart = true;
+        }
+    }
+    syncSystemdAutostart(config_.autostart, needSelfHealAutostart);
     updateDirtyState();
 }
 
@@ -1451,10 +1461,17 @@ void SettingsWindow::syncSystemdAutostart(bool enabled, bool runSystemctl) {
     }
 
     if (runSystemctl && qgetenv("QT_QPA_PLATFORM") != QByteArrayLiteral("offscreen")) {
-        const QString action = enabled ? QStringLiteral("enable") : QStringLiteral("disable");
-        QProcess::startDetached(
-            QStringLiteral("systemctl"),
-            {QStringLiteral("--user"), action, QStringLiteral("vnsnowkeyd.service"), QStringLiteral("vnsnowkey-gui.service")});
+        if (enabled) {
+            QProcess::startDetached(
+                QStringLiteral("systemctl"),
+                {QStringLiteral("--user"), QStringLiteral("enable"), QStringLiteral("--now"),
+                 QStringLiteral("vnsnowkeyd.service"), QStringLiteral("vnsnowkey-gui.service")});
+        } else {
+            QProcess::startDetached(
+                QStringLiteral("systemctl"),
+                {QStringLiteral("--user"), QStringLiteral("disable"),
+                 QStringLiteral("vnsnowkeyd.service"), QStringLiteral("vnsnowkey-gui.service")});
+        }
     }
 }
 
@@ -1779,7 +1796,7 @@ void SettingsWindow::onCheckUpdateClicked() {
         QJsonObject obj = doc.object();
         QString latestTag = obj.value(QStringLiteral("tag_name")).toString().trimmed();
         QString htmlUrl = obj.value(QStringLiteral("html_url")).toString().trimmed();
-        QString currentVer = QStringLiteral("2.0.3");
+        QString currentVer = QStringLiteral("2.0.4");
 
         if (latestTag.isEmpty()) {
             QMessageBox::information(

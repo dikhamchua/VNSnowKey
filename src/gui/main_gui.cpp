@@ -10,11 +10,13 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDBusConnection>
+#include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #include <QDir>
 #include <QFileInfo>
 #include <QImage>
 #include <QLockFile>
+#include <QProcess>
 #include <QStandardPaths>
 #include <QThread>
 #include <iostream>
@@ -46,7 +48,7 @@ QIcon loadAppWindowIcon() {
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("vnsnowkey-gui"));
-    QApplication::setApplicationVersion(QStringLiteral("2.0.3"));
+    QApplication::setApplicationVersion(QStringLiteral("2.0.4"));
     QApplication::setOrganizationName(QStringLiteral("VNSnowKey"));
     QApplication::setDesktopFileName(QStringLiteral("org.vnsnowkey.App"));
     QApplication::setWindowIcon(loadAppWindowIcon());
@@ -146,6 +148,21 @@ int main(int argc, char* argv[]) {
             }
         }
         return 0;
+    }
+
+    // Ensure vnsnowkeyd is running if user launched VNSnowKey from the app menu on any desktop/distro
+    if (busConnected && bus.interface() &&
+        !bus.interface()->isServiceRegistered(QStringLiteral("org.vnsnowkey.Daemon")) &&
+        qgetenv("QT_QPA_PLATFORM") != QByteArrayLiteral("offscreen") &&
+        qgetenv("VNSNOWKEY_ONLY_DEVICES").isEmpty() &&
+        qgetenv("VNSNOWKEY_NO_AUTOSTART_DAEMON").isEmpty()) {
+        QProcess sc;
+        sc.start(QStringLiteral("systemctl"), {QStringLiteral("--user"), QStringLiteral("start"), QStringLiteral("vnsnowkeyd.service")});
+        if (!sc.waitForFinished(1500) || sc.exitCode() != 0) {
+            const QString siblingDaemon = QCoreApplication::applicationDirPath() + QStringLiteral("/vnsnowkeyd");
+            const QString daemonBin = QFileInfo::exists(siblingDaemon) ? siblingDaemon : QStringLiteral("/usr/bin/vnsnowkeyd");
+            QProcess::startDetached(daemonBin, {});
+        }
     }
 
     vnsnowkey::SettingsWindow settingsWin;

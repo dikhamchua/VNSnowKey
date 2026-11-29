@@ -2,6 +2,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {VNSnowKeyPanelController} from './panelIndicator.js';
 
 export default class VNSnowKeyFocusExtension extends Extension {
     enable() {
@@ -53,9 +54,14 @@ export default class VNSnowKeyFocusExtension extends Extension {
             this._nameWatchId = 0;
         }
         this._reportFocus();
+        this._panelTray = new VNSnowKeyPanelController();
     }
 
     disable() {
+        if (this._panelTray) {
+            this._panelTray.destroy();
+            this._panelTray = null;
+        }
         this._disconnectTrackedWindow();
         if (this._nameWatchId) {
             try {

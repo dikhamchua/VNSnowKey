@@ -482,6 +482,7 @@ void EvdevCapture::notifyFocusChanged(const std::string& appClass, bool isPasswo
             processor_.reset();
         }
         editLocation_ = EditLocation::FreshEnd;
+        typedSinceBoundary_ = 0;
         imContextValid_ = false;
         imHasSelection_ = false;
         imHasTextAfterCursor_ = false;
@@ -716,6 +717,7 @@ void EvdevCapture::handleMouseEvent(const input_event& ev) {
             // left click so the first word can clear inline autocomplete via Space+Backspace safely
             // without ever deleting trailing characters via KEY_DELETE.
             editLocation_ = (ev.code == BTN_LEFT) ? EditLocation::PostClickFirstWord : EditLocation::MidText;
+            typedSinceBoundary_ = (ev.code == BTN_LEFT) ? 0 : -1;
             imContextValid_ = false;
             imHasSelection_ = false;
             imHasTextAfterCursor_ = false;
@@ -1360,9 +1362,15 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
               code == KEY_N || code == KEY_A || code == KEY_END)) ||
             (anyAlt && !anyCtrl && !anyMeta && code == KEY_D)) {
             editLocation_ = EditLocation::FreshEnd;
+            typedSinceBoundary_ = 0;
+            imContextValid_ = false;
+        } else if (anyCtrl && !anyAlt && !anyMeta && (code == KEY_F || code == KEY_W)) {
+            editLocation_ = EditLocation::PostClickFirstWord;
+            typedSinceBoundary_ = 0;
             imContextValid_ = false;
         } else if (code == KEY_LEFT || code == KEY_UP || code == KEY_HOME || code == KEY_PAGEUP || code == KEY_DOWN) {
             editLocation_ = EditLocation::MidText;
+            typedSinceBoundary_ = -1;
             imContextValid_ = false;
         }
         forwardedKeys_.set(code, true);
@@ -1390,7 +1398,7 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
     } else if (!activeAppClass_.empty()) {
         std::string lowerApp = activeAppClass_;
         for (char& c : lowerApp) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        for (const char* b : {"firefox", "chrome", "chromium", "brave", "vivaldi", "edge", "opera", "zen", "waterfox", "librewolf", "tor-browser", "epiphany"}) {
+        for (const char* b : {"firefox", "navigator", "chrome", "chromium", "brave", "vivaldi", "edge", "opera", "zen", "waterfox", "librewolf", "floorp", "falkon", "konqueror", "krunner", "tor-browser", "epiphany"}) {
             if (lowerApp.find(b) != std::string::npos) {
                 autocompleteFix = true;
                 break;
@@ -1482,6 +1490,12 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
             enqueueEmitDiff(diff.backspaces, diff.textToEmit, diff.encodedToEmit,
                             outMethod, delayUs, fixMode, config_.clipboardRestoreDelayMs, compLock);
         }
+        if (typedSinceBoundary_ > 0) {
+            --typedSinceBoundary_;
+            if (editLocation_ == EditLocation::MidText && typedSinceBoundary_ == 0) {
+                editLocation_ = EditLocation::PostClickFirstWord;
+            }
+        }
         return;
     }
 
@@ -1498,12 +1512,14 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
                 onGameChatKey_(true);
             }
             editLocation_ = EditLocation::FreshEnd;
+            typedSinceBoundary_ = 0;
             imContextValid_ = false;
         } else if (isHardLineOrFieldEnd) {
             // Enter/Tab/Esc/Insert ALWAYS finish the current line/field regardless of resetOnNavigationKeys or autocompleteFix.
             processor_.reset();
             if (code != KEY_INSERT) {
                 editLocation_ = EditLocation::FreshEnd;
+                typedSinceBoundary_ = 0;
                 imContextValid_ = false;
             }
         } else if (!anyShift && (code == KEY_LEFT || code == KEY_RIGHT || code == KEY_DELETE)) {
@@ -1514,6 +1530,7 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
                 processor_.moveCursorLeft();
                 if (atTrackedStart) {
                     editLocation_ = EditLocation::MidText;
+                    typedSinceBoundary_ = -1;
                 }
             } else if (code == KEY_RIGHT) {
                 processor_.moveCursorRight();
@@ -1523,11 +1540,13 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
         } else {
             if (code == KEY_END && !anyShift) {
                 editLocation_ = EditLocation::FreshEnd;
+                typedSinceBoundary_ = 0;
                 imContextValid_ = false;
             } else if (code == KEY_UP || code == KEY_DOWN || code == KEY_HOME ||
                        code == KEY_PAGEUP || code == KEY_PAGEDOWN ||
                        (anyShift && (code == KEY_LEFT || code == KEY_HOME || code == KEY_UP))) {
                 editLocation_ = EditLocation::MidText;
+                typedSinceBoundary_ = -1;
                 imContextValid_ = false;
             }
             if (config_.resetOnNavigationKeys || anyShift) {
@@ -1544,6 +1563,7 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
     if (ch == 0) {
         if (code == KEY_F6 && !anyShift) {
             editLocation_ = EditLocation::FreshEnd;
+            typedSinceBoundary_ = 0;
             imContextValid_ = false;
         }
         forwardedKeys_.set(code, true);
@@ -1575,6 +1595,9 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
         const AutocompleteFixMode fixMode = resolveAutocompleteFixModeLocked(autocompleteFix);
         enqueueEmitDiff(diff.backspaces, diff.textToEmit, diff.encodedToEmit,
                         outMethod, delayUs, fixMode, config_.clipboardRestoreDelayMs, compLock);
+    }
+    if (typedSinceBoundary_ >= 0) {
+        ++typedSinceBoundary_;
     }
     if (ch == U' ' && editLocation_ == EditLocation::PostClickFirstWord) {
         editLocation_ = EditLocation::MidText;

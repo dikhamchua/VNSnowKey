@@ -582,7 +582,7 @@ void UinputEmitter::emitDiff(
         flushBatch(batch, effectiveDelayUs);
         batch.clear();
         if (!isCustomFd_) {
-            std::this_thread::sleep_for(std::chrono::microseconds(3500));
+            std::this_thread::sleep_for(std::chrono::microseconds(5000));
         }
     } else if (autocompleteFixMode == AutocompleteFixMode::SpaceBackspace && backspaces > 0) {
         appendKey(batch, KEY_SPACE, 1);
@@ -592,7 +592,7 @@ void UinputEmitter::emitDiff(
         flushBatch(batch, effectiveDelayUs);
         batch.clear();
         if (!isCustomFd_) {
-            std::this_thread::sleep_for(std::chrono::microseconds(6000));
+            std::this_thread::sleep_for(std::chrono::microseconds(8000));
         }
         appendKey(batch, KEY_BACKSPACE, 1);
         appendSyn(batch);
@@ -601,7 +601,7 @@ void UinputEmitter::emitDiff(
         flushBatch(batch, effectiveDelayUs);
         batch.clear();
         if (!isCustomFd_) {
-            std::this_thread::sleep_for(std::chrono::microseconds(2500));
+            std::this_thread::sleep_for(std::chrono::microseconds(3500));
         }
     }
 

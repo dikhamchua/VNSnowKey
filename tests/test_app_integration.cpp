@@ -21,6 +21,9 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QDBusConnection>
+#include <QDBusInterface>
+#include <QDBusReply>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QTableWidget>
@@ -975,13 +978,59 @@ void testCrossDesktopGnomeKdeAndBrowserParity() {
         EXPECT_STR_EQ(bar.utf8Text(), "xin tôi chào");
     }
 
-    // 4. Config v6->v7 browser migration guarantees 1200us pacing and new browsers without duplicates
+    // 4. Config v6->v8 browser migration guarantees 1200us pacing and Fedora/Flatpak browsers without duplicates
     Config v6Cfg = Config::fromToml(
         "[general]\nconfig_version = 6\n"
         "[[app_profiles]]\napp_class = \"firefox\"\nmode = \"default\"\ndelay_us = 1200\nautocomplete_fix = true\n");
     EXPECT_BOOL_EQ(v6Cfg.configVersion == Config::kCurrentConfigVersion, true);
-    const AppProfile* zenProf = v6Cfg.findProfileForApp("zen");
-    EXPECT_BOOL_EQ(zenProf != nullptr && zenProf->autocompleteFix && zenProf->delayUs == 1200, true);
+    for (const char* migratedBrowser : {
+             "zen",
+             "com.google.Chrome",
+             "com.microsoft.Edge",
+             "org.kde.falkon",
+             "konqueror",
+             "krunner",
+             "Navigator",
+             "chromium-browser",
+         }) {
+        const AppProfile* bProf = v6Cfg.findProfileForApp(migratedBrowser);
+        EXPECT_BOOL_EQ(bProf != nullptr && bProf->autocompleteFix && bProf->delayUs == 1200, true);
+    }
+
+#ifndef VNSNOWKEY_HAVE_KF6_SNI
+    // 5. Verify SniTrayBackend (HAVE_KF6_SNI=0 used on Fedora KDE / Ubuntu) exposes KDE-compatible
+    //    org.kde.StatusNotifierItem introspection (WindowId='i', ProvideXdgActivationToken) and
+    //    emits activateRequested() on both Activate (left-click) and SecondaryActivate (middle-click).
+    {
+        QMenu menu;
+        menu.addAction(QStringLiteral("Toggle"));
+        SniTrayBackend sni(&menu);
+        int activateCount = 0;
+        QObject::connect(&sni, &SniTrayBackend::activateRequested, [&]() { ++activateCount; });
+
+        const QString svc = sni.serviceName();
+        QDBusInterface intro(svc, QStringLiteral("/StatusNotifierItem"),
+                             QStringLiteral("org.freedesktop.DBus.Introspectable"),
+                             QDBusConnection::sessionBus());
+        if (intro.isValid()) {
+            QDBusReply<QString> xmlRep = intro.call(QStringLiteral("Introspect"));
+            EXPECT_BOOL_EQ(xmlRep.isValid(), true);
+            const QString xml = xmlRep.value();
+            EXPECT_BOOL_EQ(xml.contains(QStringLiteral("name=\"WindowId\" type=\"i\"")), true);
+            EXPECT_BOOL_EQ(xml.contains(QStringLiteral("name=\"ProvideXdgActivationToken\"")), true);
+            EXPECT_BOOL_EQ(xml.contains(QStringLiteral("org.freedesktop.DBus.Method.NoReply")), false);
+        }
+
+        QDBusInterface sniIface(svc, QStringLiteral("/StatusNotifierItem"),
+                                QStringLiteral("org.kde.StatusNotifierItem"),
+                                QDBusConnection::sessionBus());
+        EXPECT_BOOL_EQ(sniIface.isValid(), true);
+        sniIface.call(QStringLiteral("Activate"), 12, 12);
+        sniIface.call(QStringLiteral("SecondaryActivate"), 12, 12);
+        QCoreApplication::processEvents();
+        EXPECT_BOOL_EQ(activateCount == 2, true);
+    }
+#endif
 }
 
 } // namespace

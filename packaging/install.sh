@@ -252,8 +252,10 @@ fi
 
 if command -v udevadm >/dev/null 2>&1; then
     run_root udevadm control --reload-rules || true
+    run_root udevadm settle --timeout=3 >/dev/null 2>&1 || true
     run_root udevadm trigger --subsystem-match=misc --action=change || true
     run_root udevadm trigger --subsystem-match=input --action=change || true
+    run_root udevadm settle --timeout=3 >/dev/null 2>&1 || true
 fi
 
 TARGET_USER="${SUDO_USER:-${USER:-}}"

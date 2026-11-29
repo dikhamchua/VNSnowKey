@@ -174,6 +174,7 @@ private:
     std::string activeAppClass_;
     bool activeIsPasswordDialog_ = false;
     EditLocation editLocation_ = EditLocation::FreshEnd;
+    int typedSinceBoundary_ = 0;
     bool imContextValid_ = false;
     bool imHasSelection_ = false;
     bool imHasTextAfterCursor_ = false;

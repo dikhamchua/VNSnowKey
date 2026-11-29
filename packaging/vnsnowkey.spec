@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           vnsnowkey
-Version:        2.0.3
+Version:        2.0.4
 Release:        1
 Summary:        Vietnamese Input Method for Linux Wayland and X11
 
@@ -61,28 +61,46 @@ if [ -e /proc/modules ] && command -v modprobe >/dev/null 2>&1; then
     modprobe uinput >/dev/null 2>&1 || true
 fi
 udevadm control --reload-rules >/dev/null 2>&1 || true
+udevadm settle --timeout=3 >/dev/null 2>&1 || true
 udevadm trigger --subsystem-match=misc --action=change >/dev/null 2>&1 || true
 udevadm trigger --subsystem-match=input --action=change >/dev/null 2>&1 || true
+udevadm settle --timeout=3 >/dev/null 2>&1 || true
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
 fi
-if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ] && id "${SUDO_USER}" >/dev/null 2>&1; then
-    if ! id -nG "${SUDO_USER}" | tr ' ' '\n' | grep -qx "input"; then
-        usermod -aG input "${SUDO_USER}" >/dev/null 2>&1 || true
+_target_users="${SUDO_USER:-${PKEXEC_USER:-}}"
+for _bus in /run/user/*/bus; do
+    [ -S "${_bus}" ] || continue
+    _b_uid="$(basename "$(dirname "${_bus}")")"
+    [ "${_b_uid}" -ge 1000 ] 2>/dev/null || continue
+    _b_user="$(id -nu "${_b_uid}" 2>/dev/null || true)"
+    if [ -n "${_b_user}" ]; then
+        case " ${_target_users} " in
+            *" ${_b_user} "*) ;;
+            *) _target_users="${_target_users} ${_b_user}" ;;
+        esac
     fi
-    SUDO_UID="$(id -u "${SUDO_USER}" 2>/dev/null || true)"
-    if [ -n "${SUDO_UID}" ] && [ -S "/run/user/${SUDO_UID}/bus" ]; then
+done
+
+for _u in ${_target_users}; do
+    [ -n "${_u}" ] && [ "${_u}" != "root" ] && id "${_u}" >/dev/null 2>&1 || continue
+    if ! id -nG "${_u}" | tr ' ' '\n' | grep -qx "input"; then
+        usermod -aG input "${_u}" >/dev/null 2>&1 || true
+    fi
+    _u_uid="$(id -u "${_u}" 2>/dev/null || true)"
+    _u_home="$(getent passwd "${_u}" 2>/dev/null | cut -d: -f6 || true)"
+    if [ -n "${_u_uid}" ] && [ -S "/run/user/${_u_uid}/bus" ]; then
         for _uuid in vnsnowkey-focus@vnsnowkey.org appindicatorsupport@rgcjonas.gmail.com; do
             if command -v gnome-extensions >/dev/null 2>&1; then
-                runuser -u "${SUDO_USER}" -- env \
-                    XDG_RUNTIME_DIR="/run/user/${SUDO_UID}" \
-                    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${SUDO_UID}/bus" \
+                runuser -u "${_u}" -- env \
+                    XDG_RUNTIME_DIR="/run/user/${_u_uid}" \
+                    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_u_uid}/bus" \
                     gnome-extensions enable "${_uuid}" >/dev/null 2>&1 || true
             fi
             if command -v gsettings >/dev/null 2>&1; then
-                _cur_exts="$(runuser -u "${SUDO_USER}" -- env \
-                    XDG_RUNTIME_DIR="/run/user/${SUDO_UID}" \
-                    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${SUDO_UID}/bus" \
+                _cur_exts="$(runuser -u "${_u}" -- env \
+                    XDG_RUNTIME_DIR="/run/user/${_u_uid}" \
+                    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_u_uid}/bus" \
                     gsettings get org.gnome.shell enabled-extensions 2>/dev/null || true)"
                 _new_exts=""
                 case "${_cur_exts}" in
@@ -91,29 +109,45 @@ if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ] && id "${SUDO_USER}" 
                     *"['"*"]"*) _new_exts="${_cur_exts%]}, '${_uuid}']" ;;
                 esac
                 if [ -n "${_new_exts}" ]; then
-                    runuser -u "${SUDO_USER}" -- env \
-                        XDG_RUNTIME_DIR="/run/user/${SUDO_UID}" \
-                        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${SUDO_UID}/bus" \
+                    runuser -u "${_u}" -- env \
+                        XDG_RUNTIME_DIR="/run/user/${_u_uid}" \
+                        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_u_uid}/bus" \
                         gsettings set org.gnome.shell enabled-extensions "${_new_exts}" >/dev/null 2>&1 || true
                 fi
-                runuser -u "${SUDO_USER}" -- env \
-                    XDG_RUNTIME_DIR="/run/user/${SUDO_UID}" \
-                    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${SUDO_UID}/bus" \
+                runuser -u "${_u}" -- env \
+                    XDG_RUNTIME_DIR="/run/user/${_u_uid}" \
+                    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_u_uid}/bus" \
                     gsettings set org.gnome.shell disable-user-extensions false >/dev/null 2>&1 || true
             fi
         done
         if command -v systemctl >/dev/null 2>&1; then
-            runuser -u "${SUDO_USER}" -- env \
-                XDG_RUNTIME_DIR="/run/user/${SUDO_UID}" \
-                DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${SUDO_UID}/bus" \
+            runuser -u "${_u}" -- env \
+                XDG_RUNTIME_DIR="/run/user/${_u_uid}" \
+                DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_u_uid}/bus" \
                 systemctl --user daemon-reload >/dev/null 2>&1 || true
-            runuser -u "${SUDO_USER}" -- env \
-                XDG_RUNTIME_DIR="/run/user/${SUDO_UID}" \
-                DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${SUDO_UID}/bus" \
-                systemctl --user try-restart vnsnowkeyd.service vnsnowkey-gui.service >/dev/null 2>&1 || true
+            _auto_disabled=0
+            if [ -n "${_u_home}" ] && [ -f "${_u_home}/.config/vnsnowkey/config.toml" ] && \
+               grep -Eq '^[[:space:]]*autostart[[:space:]]*=[[:space:]]*false' "${_u_home}/.config/vnsnowkey/config.toml"; then
+                _auto_disabled=1
+            fi
+            if [ "${_auto_disabled}" -eq 0 ]; then
+                runuser -u "${_u}" -- env \
+                    XDG_RUNTIME_DIR="/run/user/${_u_uid}" \
+                    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_u_uid}/bus" \
+                    systemctl --user enable --now vnsnowkeyd.service vnsnowkey-gui.service >/dev/null 2>&1 || true
+                runuser -u "${_u}" -- env \
+                    XDG_RUNTIME_DIR="/run/user/${_u_uid}" \
+                    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_u_uid}/bus" \
+                    systemctl --user restart vnsnowkeyd.service vnsnowkey-gui.service >/dev/null 2>&1 || true
+            else
+                runuser -u "${_u}" -- env \
+                    XDG_RUNTIME_DIR="/run/user/${_u_uid}" \
+                    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_u_uid}/bus" \
+                    systemctl --user try-restart vnsnowkeyd.service vnsnowkey-gui.service >/dev/null 2>&1 || true
+            fi
         fi
     fi
-fi
+done
 echo "==> VNSnowKey has been installed."
 echo "==> 1. Ensure 'uinput' is loaded and add your user to 'input':"
 echo "       sudo modprobe uinput && sudo usermod -aG input \$USER"
@@ -133,6 +167,7 @@ echo "       - KDE Plasma:    System Settings -> Keyboard -> Virtual Keyboard ->
 /usr/lib/modules-load.d/vnsnowkey-uinput.conf
 /usr/lib/systemd/user/vnsnowkeyd.service
 /usr/lib/systemd/user/vnsnowkey-gui.service
+/usr/lib/systemd/user-preset/90-vnsnowkey.preset
 %{_datadir}/applications/org.vnsnowkey.App.desktop
 %{_datadir}/applications/org.vnsnowkey.InputMethod.desktop
 %{_datadir}/vnsnowkey/
@@ -143,6 +178,11 @@ echo "       - KDE Plasma:    System Settings -> Keyboard -> Virtual Keyboard ->
 %{_datadir}/icons/hicolor/scalable/status/vnsnowkey-en-symbolic.svg
 
 %changelog
+* Sun Nov 29 2026 VNSnowKey Contributors <vnsnowkey@localhost> - 2.0.4-1
+- Synchronize multi-desktop tray left-click VI/EN toggle across KDE Plasma (SniTrayBackend KDE 6 D-Bus compliance) and GNOME Shell (native Top Bar PanelIndicator with automatic AppIndicator suppression).
+- Unify autostart across RPM/DEB/Arch (90-vnsnowkey.preset, udevadm settle, Discover/PackageKit user detection, enable --now, and GUI daemon auto-launch).
+- Add Config v8 browser/krunner profiles (Flatpak Chrome/Edge, Falkon, Konqueror, Navigator, KRunner), Ctrl+W/Ctrl+F recovery, and typedSinceBoundary MidText erase recovery.
+
 * Sun Nov 29 2026 VNSnowKey Contributors <vnsnowkey@localhost> - 2.0.3-1
 - Synchronize GNOME Wayland (Fedora/Ubuntu) search/URL bar pacing (SpaceBackspace flush settle, KEY_SPACE Ctrl+Shift+U commit), strict active extension state check, startup Wayland XKB reload, and auto try-restart services across RPM/DEB/Arch.
 - Expand browser defaults (Zen, LibreWolf, Floorp, Waterfox) via Config v7 and upgrade cross-desktop automated test suites.

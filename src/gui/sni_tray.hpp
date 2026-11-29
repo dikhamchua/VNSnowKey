@@ -65,7 +65,7 @@ class SniItemAdaptor : public QDBusAbstractAdaptor {
     Q_PROPERTY(QString Id READ id)
     Q_PROPERTY(QString Title READ title)
     Q_PROPERTY(QString Status READ status)
-    Q_PROPERTY(quint32 WindowId READ windowId)
+    Q_PROPERTY(qint32 WindowId READ windowId)
     Q_PROPERTY(QString IconName READ iconName)
     Q_PROPERTY(QString IconThemePath READ iconThemePath)
     Q_PROPERTY(vnsnowkey::SniPixmapList IconPixmap READ iconPixmap)
@@ -85,7 +85,7 @@ public:
     QString id() const { return QStringLiteral("vnsnowkey"); }
     QString title() const;
     QString status() const { return QStringLiteral("Active"); }
-    quint32 windowId() const { return 0; }
+    qint32 windowId() const { return 0; }
     QString iconName() const { return QString(); }
     QString iconThemePath() const { return QString(); }
     SniPixmapList iconPixmap() const;
@@ -99,10 +99,11 @@ public:
     QDBusObjectPath menuPath() const { return QDBusObjectPath(QStringLiteral("/MenuBar")); }
 
 public slots:
-    Q_NOREPLY void Activate(int x, int y);
-    Q_NOREPLY void SecondaryActivate(int x, int y);
-    Q_NOREPLY void ContextMenu(int x, int y);
-    Q_NOREPLY void Scroll(int delta, const QString& orientation);
+    void ProvideXdgActivationToken(const QString& token);
+    void Activate(int x, int y);
+    void SecondaryActivate(int x, int y);
+    void ContextMenu(int x, int y);
+    void Scroll(int delta, const QString& orientation);
 
 signals:
     void NewTitle();
@@ -110,6 +111,7 @@ signals:
     void NewIconThemePath(const QString& iconThemePath);
     void NewAttentionIcon();
     void NewOverlayIcon();
+    void NewMenu();
     void NewToolTip();
     void NewStatus(const QString& status);
 
@@ -166,7 +168,10 @@ public:
     void setIcon(const QIcon& icon);
     void setToolTip(const QString& title, const QString& description);
     void notifyMenuUpdated();
+    void setSuppressed(bool suppressed);
+    bool isSuppressed() const { return suppressed_; }
     bool isHostActive() const { return hostActive_; }
+    QString serviceName() const { return serviceName_; }
 
 signals:
     void activateRequested();
@@ -202,6 +207,8 @@ private:
     QDBusServiceWatcher* watcher_ = nullptr;
     bool hostActive_ = false;
     bool dbusRegistered_ = false;
+    bool initialRegistrationDone_ = false;
+    bool suppressed_ = false;
 
     quint32 revision_ = 1;
     QList<QAction*> idToAction_; // index 0 unused (root); id >= 1 maps to idToAction_[id]

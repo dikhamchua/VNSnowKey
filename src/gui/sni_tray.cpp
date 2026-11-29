@@ -123,6 +123,8 @@ SniToolTip SniItemAdaptor::toolTip() const {
     return tt;
 }
 
+void SniItemAdaptor::ProvideXdgActivationToken(const QString& /*token*/) {}
+
 void SniItemAdaptor::Activate(int /*x*/, int /*y*/) {
     if (owner_) {
         emit owner_->activateRequested();
@@ -265,10 +267,38 @@ SniTrayBackend::~SniTrayBackend() {
     }
 }
 
+void SniTrayBackend::setSuppressed(bool suppressed) {
+    if (suppressed_ == suppressed) return;
+    suppressed_ = suppressed;
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (suppressed_) {
+        if (bus.isConnected() && dbusRegistered_) {
+            bus.unregisterObject(QStringLiteral("/StatusNotifierItem"));
+            bus.unregisterObject(QStringLiteral("/MenuBar"));
+            if (!serviceName_.isEmpty()) {
+                bus.unregisterService(serviceName_);
+            }
+            dbusRegistered_ = false;
+        }
+        setHostActive(false);
+    } else {
+        if (bus.isConnected() && !dbusRegistered_ && !serviceName_.isEmpty()) {
+            if (bus.registerService(serviceName_)) {
+                dbusRegistered_ = bus.registerObject(QStringLiteral("/StatusNotifierItem"), itemObject_) &&
+                                  bus.registerObject(QStringLiteral("/MenuBar"), menuObject_);
+            }
+        }
+        tryRegisterWithWatcher();
+    }
+}
+
 void SniTrayBackend::setHostActive(bool active) {
-    if (hostActive_ == active) return;
+    const bool changed = (hostActive_ != active);
     hostActive_ = active;
-    emit hostAvailabilityChanged(active);
+    if (changed || !initialRegistrationDone_) {
+        initialRegistrationDone_ = true;
+        emit hostAvailabilityChanged(active);
+    }
 }
 
 void SniTrayBackend::onWatcherRegistered() {
@@ -280,9 +310,19 @@ void SniTrayBackend::onWatcherUnregistered() {
 }
 
 void SniTrayBackend::tryRegisterWithWatcher() {
-    if (!dbusRegistered_) return;
+    if (suppressed_) {
+        setHostActive(false);
+        return;
+    }
+    if (!dbusRegistered_) {
+        setHostActive(false);
+        return;
+    }
     QDBusConnection bus = QDBusConnection::sessionBus();
-    if (!bus.isConnected() || !bus.interface()) return;
+    if (!bus.isConnected() || !bus.interface()) {
+        setHostActive(false);
+        return;
+    }
 
     if (!bus.interface()->isServiceRegistered(QString::fromLatin1(kWatcherService))) {
         setHostActive(false);

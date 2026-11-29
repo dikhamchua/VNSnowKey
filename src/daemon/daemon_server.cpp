@@ -92,12 +92,17 @@ DaemonServer::DaemonServer(const std::string& configPath, bool noGrab, QObject* 
       config_(Config::loadFromFile(configPath_)),
       effectiveVietnameseEnabled_(config_.vietnameseEnabled),
       capture_(processor_, emitter_),
-      imBridgeWatcher_(this) {
+      imBridgeWatcher_(this),
+      gnomePanelTrayWatcher_(this) {
     g_activeDaemonInstance = this;
 
     imBridgeWatcher_.setWatchMode(QDBusServiceWatcher::WatchForUnregistration);
     connect(&imBridgeWatcher_, &QDBusServiceWatcher::serviceUnregistered,
             this, &DaemonServer::onImBridgeServiceUnregistered);
+
+    gnomePanelTrayWatcher_.setWatchMode(QDBusServiceWatcher::WatchForUnregistration);
+    connect(&gnomePanelTrayWatcher_, &QDBusServiceWatcher::serviceUnregistered,
+            this, &DaemonServer::onGnomePanelTrayServiceUnregistered);
 
     processor_.setOptions(config_.toSessionOptions());
     processor_.macroTable().setMacros(config_.macros);
@@ -247,6 +252,7 @@ bool DaemonServer::start(std::string* errorMsg) {
     // 3. Register D-Bus service org.vnsnowkey.Daemon on session bus
     auto bus = QDBusConnection::sessionBus();
     imBridgeWatcher_.setConnection(bus);
+    gnomePanelTrayWatcher_.setConnection(bus);
     if (!bus.registerService("org.vnsnowkey.Daemon")) {
         if (errorMsg) *errorMsg = "Failed to register D-Bus service org.vnsnowkey.Daemon (is vnsnowkeyd already running?)";
         return false;
@@ -280,6 +286,19 @@ bool DaemonServer::start(std::string* errorMsg) {
             // Guard against late desktop startup daemons (gsd-keyboard / kded) overwriting X11 keymap right after login.
             QTimer::singleShot(1500, this, [this]() { verifyAndEnsureXkbOverlay(true, false); });
             QTimer::singleShot(4500, this, [this]() { verifyAndEnsureXkbOverlay(true, true); });
+        }
+        if (focusTracker_.activeBackend() == DesktopBackend::KWin && !focusTracker_.isKWinScriptLoaded()) {
+            // On early login startup (e.g. Fedora KDE), vnsnowkeyd may start slightly before kwin_wayland exposes /Scripting.
+            QTimer::singleShot(1500, this, [this]() {
+                if (focusTracker_.activeBackend() == DesktopBackend::KWin && !focusTracker_.isKWinScriptLoaded()) {
+                    focusTracker_.registerKWinScript();
+                }
+            });
+            QTimer::singleShot(4500, this, [this]() {
+                if (focusTracker_.activeBackend() == DesktopBackend::KWin && !focusTracker_.isKWinScriptLoaded()) {
+                    focusTracker_.registerKWinScript();
+                }
+            });
         }
         sysSleepConnected_ = QDBusConnection::systemBus().connect(
             QStringLiteral("org.freedesktop.login1"),
@@ -326,6 +345,7 @@ void DaemonServer::stop() {
     }
     auto bus = QDBusConnection::sessionBus();
     imBridgeWatcher_.setWatchedServices(QStringList{});
+    gnomePanelTrayWatcher_.setWatchedServices(QStringList{});
     bus.disconnect(
         QStringLiteral("org.kde.KWin"),
         QStringLiteral("/VirtualKeyboard"),
@@ -439,7 +459,8 @@ QString DaemonServer::GetStatus() {
                "game_chat=%7\n"
                "game_signal=%8\n"
                "words_typed=%9\n"
-               "keys_typed=%10\n")
+               "keys_typed=%10\n"
+               "gnome_panel_tray=%11\n")
         .arg(isVi ? QStringLiteral("vi") : QStringLiteral("en"),
              QString::fromStdString(config_.inputMethod),
              QString::fromStdString(config_.outputCharset),
@@ -449,7 +470,8 @@ QString DaemonServer::GetStatus() {
              capture_.isGameChatActive() ? QStringLiteral("true") : QStringLiteral("false"),
              QString::fromUtf8(gameSignalSourceToString(gameModeMonitor_.currentSource())),
              QString::number(st.vietnameseTransforms),
-             QString::number(st.totalKeysProcessed));
+             QString::number(st.totalKeysProcessed),
+             gnomePanelTrayActive_ ? QStringLiteral("true") : QStringLiteral("false"));
 }
 
 bool DaemonServer::ReloadConfig() {
@@ -540,6 +562,9 @@ void DaemonServer::onPrepareForSleep(bool goingToSleep) {
 void DaemonServer::runXkbWatchdogCheck(bool forceCheck) {
     if (xwayland_env::isIsolatedTestEnv()) {
         return;
+    }
+    if (focusTracker_.activeBackend() == DesktopBackend::KWin && !focusTracker_.isKWinScriptLoaded()) {
+        focusTracker_.registerKWinScript();
     }
     bool needVerify = forceCheck || !xkbOverlayVerified_ || (capture_.xkbFallbackMethod() >= 0);
     if (!XkbOverlay::isOverlayInstalled()) {
@@ -729,10 +754,33 @@ void DaemonServer::NotifyInputContext(bool hasContext, bool hasSelection, bool h
     capture_.setInputContext(hasContext, hasSelection, hasTextAfterCursor, isUrlBar);
 }
 
+void DaemonServer::NotifyGnomePanelTray(bool active) {
+    if (active && calledFromDBus()) {
+        const QString sender = message().service();
+        if (!sender.isEmpty()) {
+            gnomePanelTrayWatcher_.setWatchedServices(QStringList{sender});
+        }
+    } else if (!active) {
+        gnomePanelTrayWatcher_.setWatchedServices(QStringList{});
+    }
+    if (gnomePanelTrayActive_ != active) {
+        gnomePanelTrayActive_ = active;
+        emitStateChangedSignal();
+    }
+}
+
 void DaemonServer::onImBridgeServiceUnregistered(const QString& /*serviceName*/) {
     imBridgeWatcher_.setWatchedServices(QStringList{});
     capture_.setInputContext(false, false, false, false);
     gameModeMonitor_.setWaylandImState(false, false);
+}
+
+void DaemonServer::onGnomePanelTrayServiceUnregistered(const QString& /*serviceName*/) {
+    gnomePanelTrayWatcher_.setWatchedServices(QStringList{});
+    if (gnomePanelTrayActive_) {
+        gnomePanelTrayActive_ = false;
+        emitStateChangedSignal();
+    }
 }
 
 QString DaemonServer::GetStatusJson() {
@@ -751,6 +799,7 @@ QString DaemonServer::GetStatusJson() {
     obj["game_chat_active"] = capture_.isGameChatActive();
     obj["game_signal_source"] = QString::fromUtf8(gameSignalSourceToString(gameModeMonitor_.currentSource()));
     obj["wayland_im_bridge_connected"] = gameModeMonitor_.isWaylandImBridgeAlive();
+    obj["gnome_panel_tray_active"] = gnomePanelTrayActive_;
 
     obj["uinput_initialized"] = emitter_.isInitialized();
     obj["xkb_overlay_installed"] = XkbOverlay::isOverlayInstalled();

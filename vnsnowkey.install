@@ -2,24 +2,57 @@ post_install() {
   rm -f /etc/xdg/autostart/org.vnsnowkey.Autostart.desktop
   rm -f /etc/udev/rules.d/99-vnsnowkey-uinput.rules /usr/lib/udev/rules.d/99-vnsnowkey-uinput.rules
   udevadm control --reload-rules >/dev/null 2>&1 || true
+  udevadm settle --timeout=3 >/dev/null 2>&1 || true
   udevadm trigger --subsystem-match=misc --action=change >/dev/null 2>&1 || true
   udevadm trigger --subsystem-match=input --action=change >/dev/null 2>&1 || true
+  udevadm settle --timeout=3 >/dev/null 2>&1 || true
   if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
   fi
-  if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ] && id "${SUDO_USER}" >/dev/null 2>&1; then
-    SUDO_UID="$(id -u "${SUDO_USER}" 2>/dev/null || true)"
-    if [ -n "${SUDO_UID}" ] && [ -S "/run/user/${SUDO_UID}/bus" ] && command -v systemctl >/dev/null 2>&1; then
-      runuser -u "${SUDO_USER}" -- env \
-        XDG_RUNTIME_DIR="/run/user/${SUDO_UID}" \
-        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${SUDO_UID}/bus" \
-        systemctl --user daemon-reload >/dev/null 2>&1 || true
-      runuser -u "${SUDO_USER}" -- env \
-        XDG_RUNTIME_DIR="/run/user/${SUDO_UID}" \
-        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${SUDO_UID}/bus" \
-        systemctl --user try-restart vnsnowkeyd.service vnsnowkey-gui.service >/dev/null 2>&1 || true
+  _target_users="${SUDO_USER:-${PKEXEC_USER:-}}"
+  for _bus in /run/user/*/bus; do
+    [ -S "${_bus}" ] || continue
+    _b_uid="$(basename "$(dirname "${_bus}")")"
+    [ "${_b_uid}" -ge 1000 ] 2>/dev/null || continue
+    _b_user="$(id -nu "${_b_uid}" 2>/dev/null || true)"
+    if [ -n "${_b_user}" ]; then
+      case " ${_target_users} " in
+        *" ${_b_user} "*) ;;
+        *) _target_users="${_target_users} ${_b_user}" ;;
+      esac
     fi
-  fi
+  done
+  for _u in ${_target_users}; do
+    [ -n "${_u}" ] && [ "${_u}" != "root" ] && id "${_u}" >/dev/null 2>&1 || continue
+    _u_uid="$(id -u "${_u}" 2>/dev/null || true)"
+    _u_home="$(getent passwd "${_u}" 2>/dev/null | cut -d: -f6 || true)"
+    if [ -n "${_u_uid}" ] && [ -S "/run/user/${_u_uid}/bus" ] && command -v systemctl >/dev/null 2>&1; then
+      runuser -u "${_u}" -- env \
+        XDG_RUNTIME_DIR="/run/user/${_u_uid}" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_u_uid}/bus" \
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+      _auto_disabled=0
+      if [ -n "${_u_home}" ] && [ -f "${_u_home}/.config/vnsnowkey/config.toml" ] && \
+         grep -Eq '^[[:space:]]*autostart[[:space:]]*=[[:space:]]*false' "${_u_home}/.config/vnsnowkey/config.toml"; then
+        _auto_disabled=1
+      fi
+      if [ "${_auto_disabled}" -eq 0 ]; then
+        runuser -u "${_u}" -- env \
+          XDG_RUNTIME_DIR="/run/user/${_u_uid}" \
+          DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_u_uid}/bus" \
+          systemctl --user enable --now vnsnowkeyd.service vnsnowkey-gui.service >/dev/null 2>&1 || true
+        runuser -u "${_u}" -- env \
+          XDG_RUNTIME_DIR="/run/user/${_u_uid}" \
+          DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_u_uid}/bus" \
+          systemctl --user restart vnsnowkeyd.service vnsnowkey-gui.service >/dev/null 2>&1 || true
+      else
+        runuser -u "${_u}" -- env \
+          XDG_RUNTIME_DIR="/run/user/${_u_uid}" \
+          DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_u_uid}/bus" \
+          systemctl --user try-restart vnsnowkeyd.service vnsnowkey-gui.service >/dev/null 2>&1 || true
+      fi
+    fi
+  done
   echo "==> VNSnowKey has been installed."
   echo "==> 1. Reload udev rules and ensure the uinput module is loaded:"
   echo "       sudo modprobe uinput"

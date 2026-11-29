@@ -1,3 +1,12 @@
+vnsnowkey (2.0.4) unstable; urgency=medium
+
+  * Fix HAVE_KF6_SNI=0 StatusNotifierItem for Fedora/openSUSE KDE (qint32 WindowId, non-Q_NOREPLY Activate, ProvideXdgActivationToken, no QSystemTrayIcon race) so left-clicking the tray icon toggles VI/EN identically to KDE.
+  * Add GNOME Shell Top Bar V/E PanelIndicator in vnsnowkey-focus@vnsnowkey.org (left-click toggle VI/EN, right-click menu) with automatic AppIndicator suppression via NotifyGnomePanelTray.
+  * Unify autostart across DEB/RPM/Arch with systemd user-preset (90-vnsnowkey.preset), udevadm settle, Discover/PackageKit user detection, enable --now, and GUI daemon auto-launch.
+  * Expand Config v8 browser/search coverage (Flatpak Chrome/Edge, Falkon, Konqueror, KRunner, Navigator) and recover PostClickFirstWord after full Backspace erase via typedSinceBoundary tracking.
+
+ -- VNSnowKey Contributors <vnsnowkey@localhost>  Sun, 29 Nov 2026 20:02:00 +0700
+
 vnsnowkey (2.0.3) unstable; urgency=medium
 
   * Synchronize Fedora/Ubuntu GNOME Wayland search/URL bar handling (6ms Space + 2.5ms Backspace flush settle, Space commit for Ctrl+Shift+U fallback, Ctrl+E browser search reset, and Config v7 browser profiles).

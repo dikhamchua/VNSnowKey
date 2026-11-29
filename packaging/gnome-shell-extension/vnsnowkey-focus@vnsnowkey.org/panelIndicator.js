@@ -49,6 +49,11 @@ class VNSnowKeyPanelButton extends PanelMenu.Button {
     _init(onPrimaryClick) {
         super._init(0.0, 'VNSnowKey', false);
         this._onPrimaryClick = onPrimaryClick;
+        // GNOME 49+ attaches a built-in Clutter.ClickGesture that toggles this.menu on primary click;
+        // disable it so our vfunc_event handles left-click (toggle VI/EN) and right-click (menu) uniformly on GNOME 45-52.
+        if (this._clickGesture && typeof this._clickGesture.set_enabled === 'function') {
+            this._clickGesture.set_enabled(false);
+        }
     }
 
     // Override PanelMenu.Button.vfunc_event so GNOME Shell does NOT auto-open this.menu on left-click.
@@ -155,7 +160,8 @@ export class VNSnowKeyPanelController {
             }
         );
 
-        this._nameWatchId = Gio.DBus.session.watch_name(
+        this._nameWatchId = Gio.bus_watch_name(
+            Gio.BusType.SESSION,
             DAEMON_BUS,
             Gio.BusNameWatcherFlags.NONE,
             () => {
@@ -361,7 +367,7 @@ export class VNSnowKeyPanelController {
         }
         if (this._nameWatchId) {
             try {
-                Gio.DBus.session.unwatch_name(this._nameWatchId);
+                Gio.bus_unwatch_name(this._nameWatchId);
             } catch (_e) {
             }
             this._nameWatchId = 0;

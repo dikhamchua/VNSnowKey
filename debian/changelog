@@ -1,7 +1,7 @@
 vnsnowkey (2.0.4) unstable; urgency=medium
 
   * Fix HAVE_KF6_SNI=0 StatusNotifierItem for Fedora/openSUSE KDE (qint32 WindowId, non-Q_NOREPLY Activate, ProvideXdgActivationToken, no QSystemTrayIcon race) so left-clicking the tray icon toggles VI/EN identically to KDE.
-  * Add GNOME Shell Top Bar V/E PanelIndicator in vnsnowkey-focus@vnsnowkey.org (left-click toggle VI/EN, right-click menu) with automatic AppIndicator suppression via NotifyGnomePanelTray.
+  * Add GNOME Shell Top Bar V/E PanelIndicator in vnsnowkey-focus@vnsnowkey.org (override PanelMenu.Button.vfunc_event so single left-click toggles VI/EN cleanly and right-click opens menu) with automatic AppIndicator suppression via NotifyGnomePanelTray.
   * Unify autostart across DEB/RPM/Arch with systemd user-preset (90-vnsnowkey.preset), udevadm settle, Discover/PackageKit user detection, enable --now, and GUI daemon auto-launch.
   * Expand Config v9 browser/search coverage (Flatpak Chrome/Edge, Falkon, Konqueror, KRunner, Navigator), remove 1200us XkbKeymap flicker delay, tighten autocomplete settle, and keep Vietnamese active across Numpad boundaries, GameMode chat, and per-app toggle keys.
 

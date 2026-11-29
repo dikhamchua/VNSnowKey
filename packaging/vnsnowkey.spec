@@ -179,7 +179,7 @@ echo "       - KDE Plasma:    System Settings -> Keyboard -> Virtual Keyboard ->
 
 %changelog
 * Sun Nov 29 2026 VNSnowKey Contributors <vnsnowkey@localhost> - 2.0.4-1
-- Synchronize multi-desktop tray left-click VI/EN toggle across KDE Plasma (SniTrayBackend KDE 6 D-Bus compliance) and GNOME Shell (native Top Bar PanelIndicator with automatic AppIndicator suppression).
+- Synchronize multi-desktop tray single left-click VI/EN toggle across KDE Plasma (SniTrayBackend KDE 6 D-Bus compliance) and GNOME Shell (native Top Bar PanelIndicator overriding vfunc_event with automatic AppIndicator suppression).
 - Unify autostart across RPM/DEB/Arch (90-vnsnowkey.preset, udevadm settle, Discover/PackageKit user detection, enable --now, and GUI daemon auto-launch).
 - Add Config v9 browser/krunner profiles (Flatpak Chrome/Edge, Falkon, Konqueror, Navigator, KRunner), zero-delay XkbKeymap anti-flicker output, lock-free CapsLock LED read, Numpad word boundaries, and GameMode/per-app Vietnamese continuity.
 

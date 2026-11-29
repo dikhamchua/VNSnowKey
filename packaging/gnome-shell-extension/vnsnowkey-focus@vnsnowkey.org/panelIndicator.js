@@ -8,6 +8,7 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
@@ -28,7 +29,10 @@ const INPUT_METHODS = [
     'VIQR',
     'Telex 2',
     'Telex W',
+    'Telex + VNI',
     'Telex + VNI + VIQR',
+    'Microsoft layout',
+    'VNI Bàn phím tiếng Pháp',
 ];
 
 const OUTPUT_CHARSETS = [
@@ -37,7 +41,49 @@ const OUTPUT_CHARSETS = [
     'VNI Windows',
     'Unicode tổ hợp',
     'VIQR',
+    'Windows 1258 codepage',
 ];
+
+const VNSnowKeyPanelButton = GObject.registerClass(
+class VNSnowKeyPanelButton extends PanelMenu.Button {
+    _init(onPrimaryClick) {
+        super._init(0.0, 'VNSnowKey', false);
+        this._onPrimaryClick = onPrimaryClick;
+    }
+
+    // Override PanelMenu.Button.vfunc_event so GNOME Shell does NOT auto-open this.menu on left-click.
+    vfunc_event(event) {
+        const type = event.type();
+        if (type === Clutter.EventType.TOUCH_BEGIN) {
+            if (this.menu && this.menu.isOpen) {
+                this.menu.close(true);
+            }
+            if (this._onPrimaryClick) {
+                this._onPrimaryClick();
+            }
+            return Clutter.EVENT_STOP;
+        }
+        if (type === Clutter.EventType.BUTTON_PRESS) {
+            const btn = event.get_button();
+            if (btn === Clutter.BUTTON_PRIMARY || btn === Clutter.BUTTON_MIDDLE) {
+                if (this.menu && this.menu.isOpen) {
+                    this.menu.close(true);
+                }
+                if (this._onPrimaryClick) {
+                    this._onPrimaryClick();
+                }
+                return Clutter.EVENT_STOP;
+            }
+            if (btn === Clutter.BUTTON_SECONDARY) {
+                if (this.menu) {
+                    this.menu.toggle();
+                }
+                return Clutter.EVENT_STOP;
+            }
+        }
+        return super.vfunc_event(event);
+    }
+});
 
 function findSymbolicIconFile(isVi) {
     const fileName = isVi ? 'vnsnowkey-vi-symbolic.svg' : 'vnsnowkey-en-symbolic.svg';
@@ -64,7 +110,11 @@ export class VNSnowKeyPanelController {
         this._inputMethod = 'Telex';
         this._charset = 'Unicode';
 
-        this._button = new PanelMenu.Button(0.0, 'VNSnowKey', false);
+        this._button = new VNSnowKeyPanelButton(() => {
+            if (!this._destroyed) {
+                this._callDaemon('Toggle', null);
+            }
+        });
         this._box = new St.BoxLayout({style_class: 'panel-status-menu-box'});
         this._icon = new St.Icon({
             style_class: 'system-status-icon',
@@ -80,26 +130,6 @@ export class VNSnowKeyPanelController {
         this._button.add_child(this._box);
 
         this._buildMenu();
-
-        this._pressId = this._button.connect('button-press-event', (_actor, event) => {
-            const btn = event.get_button();
-            if (btn === Clutter.BUTTON_PRIMARY || btn === Clutter.BUTTON_MIDDLE) {
-                this._callDaemon('Toggle', null);
-                return Clutter.EVENT_STOP;
-            }
-            if (btn === Clutter.BUTTON_SECONDARY) {
-                this._button.menu.toggle();
-                return Clutter.EVENT_STOP;
-            }
-            return Clutter.EVENT_PROPAGATE;
-        });
-        this._touchId = this._button.connect('touch-event', (_actor, event) => {
-            if (event.type() === Clutter.EventType.TOUCH_END) {
-                this._callDaemon('Toggle', null);
-                return Clutter.EVENT_STOP;
-            }
-            return Clutter.EVENT_PROPAGATE;
-        });
 
         this._button.visible = false;
         Main.panel.addToStatusArea('vnsnowkey-indicator', this._button, 1, 'right');
@@ -337,14 +367,6 @@ export class VNSnowKeyPanelController {
             this._nameWatchId = 0;
         }
         if (this._button) {
-            if (this._pressId) {
-                this._button.disconnect(this._pressId);
-                this._pressId = 0;
-            }
-            if (this._touchId) {
-                this._button.disconnect(this._touchId);
-                this._touchId = 0;
-            }
             this._button.destroy();
             this._button = null;
         }

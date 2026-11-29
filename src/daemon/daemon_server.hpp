@@ -60,6 +60,7 @@ public Q_SLOTS:
         const QString& windowId);
     void NotifyDesktopCursorVisible(bool visible);
     void NotifyInputMethodState(bool active, bool bridgeAlive);
+    void NotifyInputContext(bool hasContext, bool hasSelection, bool hasTextAfterCursor, bool isUrlBar);
     QString RunDiagnostics();
     void Quit();
 

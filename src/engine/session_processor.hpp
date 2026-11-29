@@ -88,6 +88,7 @@ public:
     const std::u32string& currentDisplayedWord() const { return displayedWord_; }
     const std::u32string& currentRawKeys() const { return rawKeys_; }
     size_t cursorInWord() const { return cursorInWord_; }
+    bool hasRightContext() const { return !rightTokens_.empty(); }
     bool hasUndoableHistory() const { return !leftTokens_.empty(); }
 
     const SessionStats& stats() const { return stats_; }

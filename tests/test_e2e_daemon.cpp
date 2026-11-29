@@ -1320,6 +1320,122 @@ int main(int argc, char* argv[]) {
         runCmd("./build/vnsnowkey ctl vi");
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
         EXPECT_BOOL_EQ(runCmd("./build/vnsnowkey ctl status").find("\"vietnamese_enabled\":true") != std::string::npos, true);
+
+        // 8b-10. Browser mid-sentence editing must NOT lose trailing characters via KEY_DELETE
+        Config midCfg = Config::createDefault();
+        midCfg.autoRestoreEnglish = false;
+        midCfg.resetOnNavigationKeys = false;
+        midCfg.resetOnMouseClick = false;
+        midCfg.osdEnabled = false;
+        midCfg.saveToFile(tmpDir + "/vnsnowkey/config.toml");
+        runCmd("./build/vnsnowkey ctl reload");
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+
+        runCmd("dbus-send --session --type=method_call --dest=org.vnsnowkey.Daemon /org/vnsnowkey/Daemon "
+               "org.vnsnowkey.Daemon.NotifyWindowFocus string:\"org.mozilla.firefox\" string:\"firefox\" "
+               "string:\"Mozilla Firefox\" string:\"w_ff_mid\"");
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        runCmd("./build/vnsnowkey ctl vi");
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+
+        // 8b-10a. Arrow Left in browser: "xin chaof" -> Left 4 -> insert "tooi " => "xin tôi chào" (NO 'c' lost!)
+        screen.clear();
+        typePhysicalString("xin chaof");
+        for (int i = 0; i < 4; ++i) {
+            virtKbd.tapKey(KEY_LEFT);
+            drainDaemonOutput(outEvFd, screen, 12);
+        }
+        typePhysicalString("tooi ");
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "xin tôi chào");
+
+        // 8b-10b. Mouse click in browser: "xin chaof" -> click before "chaof" -> insert "raatj " (or "tooi ") => "xin tôi chào"
+        screen.clear();
+        typePhysicalString("xin chaof");
+        virtMouse.emitKey(BTN_LEFT, 1);
+        virtMouse.emitKey(BTN_LEFT, 0);
+        drainDaemonOutput(outEvFd, screen, 15);
+        screen.cursorPos = 4; // simulate cursor placed right before "chào"
+        typePhysicalString("tooi ");
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "xin tôi chào");
+
+        // 8b-10c. Home key in browser: "chaof" -> Home -> type "xin " => "xin chào"
+        midCfg.resetOnNavigationKeys = true;
+        midCfg.saveToFile(tmpDir + "/vnsnowkey/config.toml");
+        runCmd("./build/vnsnowkey ctl reload");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        screen.clear();
+        typePhysicalString("chaof");
+        virtKbd.tapKey(KEY_HOME);
+        drainDaemonOutput(outEvFd, screen, 15);
+        typePhysicalString("xin ");
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "xin chào");
+        // Verify typing "tooi " after Home + "xin " still preserves 'c' of "chào" ("xin tôi chào")
+        virtKbd.tapKey(KEY_HOME);
+        drainDaemonOutput(outEvFd, screen, 15);
+        typePhysicalString("tooi ");
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "tôi xin chào");
+
+        // 8b-10d. Wayland NotifyInputContext: selection (d[ocs.google.com]) allows KEY_DELETE, mid-text forbids it
+        virtKbd.tapKey(KEY_ENTER);
+        drainDaemonOutput(outEvFd, screen, 15);
+        runCmd("dbus-send --session --type=method_call --dest=org.vnsnowkey.Daemon /org/vnsnowkey/Daemon "
+               "org.vnsnowkey.Daemon.NotifyInputContext boolean:true boolean:true boolean:false boolean:true");
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        screen.clear();
+        typePhysicalString("dd");
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "đ");
+
+        // Clear selection -> mid-sentence context (hasTextAfterCursor = true) blocks KEY_DELETE even after BTN_LEFT
+        virtMouse.emitKey(BTN_LEFT, 1);
+        virtMouse.emitKey(BTN_LEFT, 0);
+        drainDaemonOutput(outEvFd, screen, 15);
+        runCmd("dbus-send --session --type=method_call --dest=org.vnsnowkey.Daemon /org/vnsnowkey/Daemon "
+               "org.vnsnowkey.Daemon.NotifyInputContext boolean:true boolean:false boolean:true boolean:false");
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        screen.clear();
+        screen.text = utf8ToU32("chào");
+        screen.cursorPos = 0;
+        typePhysicalString("tooi ");
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "tôi chào");
+
+        // Reset IM context before shutdown
+        runCmd("dbus-send --session --type=method_call --dest=org.vnsnowkey.Daemon /org/vnsnowkey/Daemon "
+               "org.vnsnowkey.Daemon.NotifyInputContext boolean:false boolean:false boolean:false boolean:false");
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+
+        // 8b-10e. Explicit autocomplete_fix = false in Firefox profile must be honored (no KEY_DELETE emitted)
+        Config noFixCfg = Config::createDefault();
+        noFixCfg.osdEnabled = false;
+        for (auto& p : noFixCfg.appProfiles) {
+            if (p.appClass == "firefox") {
+                p.autocompleteFix = false;
+            }
+        }
+        noFixCfg.saveToFile(tmpDir + "/vnsnowkey/config.toml");
+        runCmd("./build/vnsnowkey ctl reload");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        screen.clear();
+        typePhysicalString("vie");
+        virtKbd.tapKey(KEY_BACKSPACE);
+        std::vector<uint16_t> noFixKeys;
+        auto nfDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(80);
+        while (std::chrono::steady_clock::now() < nfDeadline) {
+            pollfd pfd{outEvFd, POLLIN, 0};
+            if (::poll(&pfd, 1, 20) <= 0) break;
+            input_event evs[64];
+            ssize_t rd = ::read(outEvFd, evs, sizeof(evs));
+            if (rd <= 0) break;
+            size_t count = static_cast<size_t>(rd) / sizeof(input_event);
+            for (size_t i = 0; i < count; ++i) {
+                if (evs[i].type == EV_KEY) {
+                    screen.onEvdevKey(evs[i].code, evs[i].value);
+                    if (evs[i].value == 1) noFixKeys.push_back(evs[i].code);
+                }
+            }
+            nfDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(15);
+        }
+        EXPECT_BOOL_EQ(std::find(noFixKeys.begin(), noFixKeys.end(), KEY_DELETE) == noFixKeys.end(), true);
+        EXPECT_STR_EQ(u32ToUtf8(screen.text), "vi");
     }
 
     // 9. Test SIGTERM Clean Exit (daemon must exit cleanly)

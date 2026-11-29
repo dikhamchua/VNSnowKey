@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           vnsnowkey
-Version:        2.0.0
+Version:        2.0.1
 Release:        1
 Summary:        Vietnamese Input Method for Linux Wayland and X11
 
@@ -129,6 +129,11 @@ echo "       - KDE Plasma:    System Settings -> Keyboard -> Virtual Keyboard ->
 %{_datadir}/icons/hicolor/scalable/status/vnsnowkey-en-symbolic.svg
 
 %changelog
+* Sun Nov 29 2026 VNSnowKey Contributors <vnsnowkey@localhost> - 2.0.1-1
+- Prevent KEY_DELETE mid-sentence character loss when editing Vietnamese text in browsers while preserving URL bar inline autocomplete cancellation.
+- Integrate Wayland Text-Input surrounding_text and content_type signals via vnsnowkey-im.
+- Force baseline Fedora 41 container build in build-rpm.sh for Qt 6.11 compatibility on Fedora 45+.
+
 * Sun Nov 22 2026 VNSnowKey Contributors <vnsnowkey@localhost> - 2.0.0-1
 - Major Release 2.0.0:
 - Add dedicated About tab with version display, GitHub update checker, author and license information.

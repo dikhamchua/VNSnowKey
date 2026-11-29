@@ -690,11 +690,19 @@ void DaemonServer::NotifyInputMethodState(bool active, bool bridgeAlive) {
     } else if (!bridgeAlive) {
         imBridgeWatcher_.setWatchedServices(QStringList{});
     }
+    if (!active || !bridgeAlive) {
+        capture_.setInputContext(false, false, false, false);
+    }
     gameModeMonitor_.setWaylandImState(active, bridgeAlive);
+}
+
+void DaemonServer::NotifyInputContext(bool hasContext, bool hasSelection, bool hasTextAfterCursor, bool isUrlBar) {
+    capture_.setInputContext(hasContext, hasSelection, hasTextAfterCursor, isUrlBar);
 }
 
 void DaemonServer::onImBridgeServiceUnregistered(const QString& /*serviceName*/) {
     imBridgeWatcher_.setWatchedServices(QStringList{});
+    capture_.setInputContext(false, false, false, false);
     gameModeMonitor_.setWaylandImState(false, false);
 }
 

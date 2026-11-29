@@ -481,6 +481,11 @@ void EvdevCapture::notifyFocusChanged(const std::string& appClass, bool isPasswo
         if (config_.resetOnFocusChange) {
             processor_.reset();
         }
+        midTextEditing_ = false;
+        imContextValid_ = false;
+        imHasSelection_ = false;
+        imHasTextAfterCursor_ = false;
+        imIsUrlBar_ = false;
         gameChatActive_.store(false, std::memory_order_release);
         gameSignalControlled_.store(false, std::memory_order_release);
         pendingProcessorReset_.store(false, std::memory_order_relaxed);
@@ -489,6 +494,14 @@ void EvdevCapture::notifyFocusChanged(const std::string& appClass, bool isPasswo
         activeAppClass_ = appClass;
     }
     activeIsPasswordDialog_ = isPasswordDialog;
+}
+
+void EvdevCapture::setInputContext(bool hasContext, bool hasSelection, bool hasTextAfterCursor, bool isUrlBar) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    imContextValid_ = hasContext;
+    imHasSelection_ = hasContext && hasSelection;
+    imHasTextAfterCursor_ = hasContext && hasTextAfterCursor;
+    imIsUrlBar_ = hasContext && isUrlBar;
 }
 
 void EvdevCapture::setGameChatActive(bool chatActive, bool signalControlled) {
@@ -698,6 +711,14 @@ void EvdevCapture::handleMouseEvent(const input_event& ev) {
             armedModMask_ = 0;
         }
         if (ev.code == BTN_LEFT || ev.code == BTN_RIGHT || ev.code == BTN_MIDDLE) {
+            // Clicking with mouse may land inside existing text (no URL inline-autocomplete highlight);
+            // block blind KEY_DELETE and discard any pre-click IM context until an explicit end/address-bar
+            // action or a fresh live surrounding-text update confirms selection/end-of-field.
+            midTextEditing_ = true;
+            imContextValid_ = false;
+            imHasSelection_ = false;
+            imHasTextAfterCursor_ = false;
+            imIsUrlBar_ = false;
             if (config_.resetOnMouseClick || ev.code == BTN_RIGHT || ev.code == BTN_MIDDLE) {
                 processor_.reset();
             } else {
@@ -1046,6 +1067,26 @@ bool EvdevCapture::effectiveCompositorCapsLock() const {
     return capsLockOn_;
 }
 
+bool EvdevCapture::shouldUseAutocompleteFixLocked(bool autocompleteFix) const {
+    if (!autocompleteFix) {
+        return false;
+    }
+    if (processor_.cursorInWord() < processor_.currentDisplayedWord().size() ||
+        processor_.hasRightContext()) {
+        return false;
+    }
+    if (imContextValid_) {
+        if (imHasSelection_) {
+            return true;
+        }
+        if (imHasTextAfterCursor_) {
+            return false;
+        }
+        return true;
+    }
+    return !midTextEditing_;
+}
+
 void EvdevCapture::resetInputTrackingState() {
     for (auto& [devFd, info] : devicesByFd_) {
         (void)devFd;
@@ -1309,6 +1350,15 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
     // 5. If Ctrl, Alt, or Meta is held, reset buffer and forward shortcut key directly
     if (anyCtrl || anyAlt || anyMeta) {
         processor_.reset();
+        if ((anyCtrl && !anyAlt && !anyMeta &&
+             (code == KEY_L || code == KEY_T || code == KEY_K || code == KEY_N || code == KEY_A || code == KEY_END)) ||
+            (anyAlt && !anyCtrl && !anyMeta && code == KEY_D)) {
+            midTextEditing_ = false;
+            imContextValid_ = false;
+        } else if (code == KEY_LEFT || code == KEY_UP || code == KEY_HOME || code == KEY_PAGEUP || code == KEY_DOWN) {
+            midTextEditing_ = true;
+            imContextValid_ = false;
+        }
         forwardedKeys_.set(code, true);
         enqueueRawKey(code, value);
         return;
@@ -1328,8 +1378,10 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
         }
     }
     int delayUs = (appProf && appProf->delayUs > 0) ? appProf->delayUs : config_.defaultDelayUs;
-    bool autocompleteFix = (appProf && appProf->autocompleteFix);
-    if (!autocompleteFix && !activeAppClass_.empty()) {
+    bool autocompleteFix = false;
+    if (appProf) {
+        autocompleteFix = appProf->autocompleteFix;
+    } else if (!activeAppClass_.empty()) {
         std::string lowerApp = activeAppClass_;
         for (char& c : lowerApp) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         for (const char* b : {"firefox", "chrome", "chromium", "brave", "vivaldi", "edge", "opera", "zen", "waterfox", "librewolf", "tor-browser"}) {
@@ -1391,11 +1443,14 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
         }
         const bool hadBufferedWord = !processor_.currentRawKeys().empty();
         const bool hadHistory = processor_.hasUndoableHistory();
+        const bool hadRightBeforeBksp =
+            processor_.hasRightContext() || (processor_.cursorInWord() < processor_.currentDisplayedWord().size());
         auto diff = processor_.processBackspace();
+        const bool effectiveAutocompleteFix = !hadRightBeforeBksp && shouldUseAutocompleteFixLocked(autocompleteFix);
         if (diff.passThrough) {
-            if (autocompleteFix && hadBufferedWord) {
+            if (effectiveAutocompleteFix && hadBufferedWord) {
                 enqueueEmitDiff(1, U"", "", outMethod, delayUs, true, config_.clipboardRestoreDelayMs, compLock);
-            } else if (!hadBufferedWord && !hadHistory && !autocompleteFix && !anyShift) {
+            } else if (!hadBufferedWord && !hadHistory && !effectiveAutocompleteFix && !anyShift) {
                 // Buffer is empty: preserve native press/repeat/release lifecycle so compositor
                 // key repeat & press duration behave identically to a physical keyboard.
                 if (value == 2 && !forwardedKeys_.test(KEY_BACKSPACE)) {
@@ -1407,13 +1462,11 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
                 }
             } else if (anyShift) {
                 // Temporarily release Shift during fast uppercase rollover so Backspace isn't swallowed as Shift+Bksp
-                enqueueEmitDiff(1, U"", "", outMethod, delayUs, autocompleteFix, config_.clipboardRestoreDelayMs, compLock);
+                enqueueEmitDiff(1, U"", "", outMethod, delayUs, effectiveAutocompleteFix, config_.clipboardRestoreDelayMs, compLock);
             } else {
                 enqueuePassTap(KEY_BACKSPACE, tapHoldUs);
             }
         } else {
-            const bool isAtEndOfWord = (processor_.cursorInWord() >= processor_.currentDisplayedWord().size());
-            const bool effectiveAutocompleteFix = (autocompleteFix && isAtEndOfWord);
             enqueueEmitDiff(diff.backspaces, diff.textToEmit, diff.encodedToEmit,
                             outMethod, delayUs, effectiveAutocompleteFix, config_.clipboardRestoreDelayMs, compLock);
         }
@@ -1432,20 +1485,42 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
             } else if (onGameChatKey_) {
                 onGameChatKey_(true);
             }
+            midTextEditing_ = false;
+            imContextValid_ = false;
         } else if (isHardLineOrFieldEnd) {
             // Enter/Tab/Esc/Insert ALWAYS finish the current line/field regardless of resetOnNavigationKeys or autocompleteFix.
             processor_.reset();
-        } else if (!anyShift && !autocompleteFix &&
-            (code == KEY_LEFT || code == KEY_RIGHT || code == KEY_DELETE)) {
+            if (code != KEY_INSERT) {
+                midTextEditing_ = false;
+                imContextValid_ = false;
+            }
+        } else if (!anyShift && (code == KEY_LEFT || code == KEY_RIGHT || code == KEY_DELETE)) {
             if (code == KEY_LEFT) {
+                imContextValid_ = false;
+                const bool atTrackedStart =
+                    !processor_.hasUndoableHistory() && processor_.cursorInWord() == 0;
                 processor_.moveCursorLeft();
+                if (atTrackedStart) {
+                    midTextEditing_ = true;
+                }
             } else if (code == KEY_RIGHT) {
                 processor_.moveCursorRight();
             } else {
                 processor_.processDelete();
             }
-        } else if (config_.resetOnNavigationKeys || autocompleteFix || anyShift) {
-            processor_.reset();
+        } else {
+            if (code == KEY_END && !anyShift) {
+                midTextEditing_ = false;
+                imContextValid_ = false;
+            } else if (code == KEY_UP || code == KEY_DOWN || code == KEY_HOME ||
+                       code == KEY_PAGEUP || code == KEY_PAGEDOWN ||
+                       (anyShift && (code == KEY_LEFT || code == KEY_HOME || code == KEY_UP))) {
+                midTextEditing_ = true;
+                imContextValid_ = false;
+            }
+            if (config_.resetOnNavigationKeys || anyShift) {
+                processor_.reset();
+            }
         }
         forwardedKeys_.set(code, true);
         enqueueRawKey(code, value);
@@ -1455,6 +1530,10 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
     // 9. Handle Printable keys
     char32_t ch = keycodeToPrintable(code, anyShift, capsLockOn_);
     if (ch == 0) {
+        if (code == KEY_F6 && !anyShift) {
+            midTextEditing_ = false;
+            imContextValid_ = false;
+        }
         forwardedKeys_.set(code, true);
         enqueueRawKey(code, value);
         return;
@@ -1481,8 +1560,7 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
             enqueuePassTap(code, tapHoldUs);
         }
     } else {
-        const bool isAtEndOfWord = (processor_.cursorInWord() >= processor_.currentDisplayedWord().size());
-        const bool effectiveAutocompleteFix = (autocompleteFix && isAtEndOfWord);
+        const bool effectiveAutocompleteFix = shouldUseAutocompleteFixLocked(autocompleteFix);
         enqueueEmitDiff(diff.backspaces, diff.textToEmit, diff.encodedToEmit,
                         outMethod, delayUs, effectiveAutocompleteFix, config_.clipboardRestoreDelayMs, compLock);
     }

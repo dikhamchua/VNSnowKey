@@ -1,3 +1,11 @@
+vnsnowkey (2.0.1) unstable; urgency=medium
+
+  * Prevent KEY_DELETE mid-sentence character loss when inserting/editing Vietnamese text in browsers via cursor/context tracking and Wayland surrounding-text signals.
+  * Honor explicit per-app autocomplete_fix configuration and enable cursor-preserving Left/Right/Delete navigation in browsers.
+  * Force baseline Fedora 41 container build in packaging/build-rpm.sh for Qt 6.11 compatibility on Fedora 45+.
+
+ -- VNSnowKey Contributors <vnsnowkey@localhost>  Sun, 29 Nov 2026 10:55:00 +0700
+
 vnsnowkey (2.0.0) unstable; urgency=medium
 
   * Major Release 2.0.0:

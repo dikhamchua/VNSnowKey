@@ -61,6 +61,7 @@ public:
     uint64_t langToggleEpoch() const { return langToggleEpoch_.load(std::memory_order_acquire); }
     void setExternalCapsLockHint(std::optional<bool> lockOn);
     void notifyFocusChanged(const std::string& appClass, bool isPasswordDialog);
+    void setInputContext(bool hasContext, bool hasSelection, bool hasTextAfterCursor, bool isUrlBar);
     void setGameChatActive(bool chatActive, bool signalControlled = false);
     bool isGameChatActive() const;
 
@@ -117,6 +118,7 @@ private:
     void resyncDeviceModifiersLocked(int fd, bool emitReleasedToUinput);
     void resyncStuckModifiersBeforeKeyLocked();
     bool effectiveCompositorCapsLock() const;
+    bool shouldUseAutocompleteFixLocked(bool autocompleteFix) const;
 
     struct OutputTask {
         enum class Type : uint8_t {
@@ -165,6 +167,11 @@ private:
     Config config_;
     std::string activeAppClass_;
     bool activeIsPasswordDialog_ = false;
+    bool midTextEditing_ = false;
+    bool imContextValid_ = false;
+    bool imHasSelection_ = false;
+    bool imHasTextAfterCursor_ = false;
+    bool imIsUrlBar_ = false;
     std::atomic<bool> gameChatActive_{false};
     std::atomic<bool> gameSignalControlled_{false};
     std::atomic<bool> pendingProcessorReset_{false};

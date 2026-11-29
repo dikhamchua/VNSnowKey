@@ -45,6 +45,14 @@ struct BridgeState {
     sd_bus* bus = nullptr;
     bool lastSentValid = false;
     bool lastSentActive = false;
+    bool hasCtx = false;
+    bool hasSelection = false;
+    bool hasTextAfterCursor = false;
+    bool isUrlBar = false;
+    bool lastCtxSentValid = false;
+    bool lastCtxHasSelection = false;
+    bool lastCtxHasTextAfterCursor = false;
+    bool lastCtxIsUrlBar = false;
 };
 
 int onDbusReplyNoop(sd_bus_message* /*m*/, void* /*userdata*/, sd_bus_error* /*err*/) {
@@ -99,10 +107,83 @@ void sendDaemonStateSyncOnExit(BridgeState* st) {
     sd_bus_flush(st->bus);
 }
 
-// No-op context listeners to keep Wayland event dispatch clean.
-void onCtxSurroundingText(void* /*data*/, zwp_input_method_context_v1* /*ctx*/, const char* /*text*/, uint32_t /*cursor*/, uint32_t /*anchor*/) {}
-void onCtxReset(void* /*data*/, zwp_input_method_context_v1* /*ctx*/) {}
-void onCtxContentType(void* /*data*/, zwp_input_method_context_v1* /*ctx*/, uint32_t /*hint*/, uint32_t /*purpose*/) {}
+void sendInputContextAsync(BridgeState* st) {
+    if (!st || !st->bus) {
+        return;
+    }
+    if (st->lastCtxSentValid == st->hasCtx &&
+        (!st->hasCtx || (st->lastCtxHasSelection == st->hasSelection &&
+                         st->lastCtxHasTextAfterCursor == st->hasTextAfterCursor &&
+                         st->lastCtxIsUrlBar == st->isUrlBar))) {
+        return;
+    }
+    int r = sd_bus_call_method_async(
+        st->bus,
+        nullptr,
+        "org.vnsnowkey.Daemon",
+        "/org/vnsnowkey/Daemon",
+        "org.vnsnowkey.Daemon",
+        "NotifyInputContext",
+        onDbusReplyNoop,
+        nullptr,
+        "bbbb",
+        st->hasCtx ? 1 : 0,
+        st->hasSelection ? 1 : 0,
+        st->hasTextAfterCursor ? 1 : 0,
+        st->isUrlBar ? 1 : 0);
+    if (r >= 0) {
+        sd_bus_flush(st->bus);
+        st->lastCtxSentValid = st->hasCtx;
+        st->lastCtxHasSelection = st->hasSelection;
+        st->lastCtxHasTextAfterCursor = st->hasTextAfterCursor;
+        st->lastCtxIsUrlBar = st->isUrlBar;
+    }
+}
+
+void onCtxSurroundingText(
+    void* data,
+    zwp_input_method_context_v1* ctx,
+    const char* text,
+    uint32_t cursor,
+    uint32_t anchor) {
+    auto* st = static_cast<BridgeState*>(data);
+    if (!st || st->activeContext != ctx) {
+        return;
+    }
+    const size_t len = text ? std::strlen(text) : 0;
+    st->hasCtx = true;
+    st->hasSelection = (cursor != anchor);
+    st->hasTextAfterCursor = (!st->hasSelection && cursor < len);
+    sendInputContextAsync(st);
+}
+
+void onCtxReset(void* data, zwp_input_method_context_v1* ctx) {
+    auto* st = static_cast<BridgeState*>(data);
+    if (!st || st->activeContext != ctx) {
+        return;
+    }
+    st->hasCtx = false;
+    st->hasSelection = false;
+    st->hasTextAfterCursor = false;
+    sendInputContextAsync(st);
+}
+
+void onCtxContentType(
+    void* data,
+    zwp_input_method_context_v1* ctx,
+    uint32_t /*hint*/,
+    uint32_t purpose) {
+    auto* st = static_cast<BridgeState*>(data);
+    if (!st || st->activeContext != ctx) {
+        return;
+    }
+    // ZWP_TEXT_INPUT_V1_CONTENT_PURPOSE_URL == 6 (matching text-input-v3 content_purpose::url)
+    st->isUrlBar = (purpose == 6u);
+    if (st->hasCtx) {
+        sendInputContextAsync(st);
+    }
+}
+
 void onCtxInvokeAction(void* /*data*/, zwp_input_method_context_v1* /*ctx*/, uint32_t /*button*/, uint32_t /*index*/) {}
 void onCtxCommitState(void* /*data*/, zwp_input_method_context_v1* /*ctx*/, uint32_t /*serial*/) {}
 void onCtxPreferredLanguage(void* /*data*/, zwp_input_method_context_v1* /*ctx*/, const char* /*language*/) {}
@@ -121,8 +202,13 @@ void onImActivate(void* data, zwp_input_method_v1* /*im*/, zwp_input_method_cont
     if (!st || !id) {
         return;
     }
+    st->hasCtx = false;
+    st->hasSelection = false;
+    st->hasTextAfterCursor = false;
+    st->isUrlBar = false;
     zwp_input_method_context_v1_add_listener(id, &kContextListener, st);
     st->activeContext = id;
+    sendInputContextAsync(st);
     sendDaemonStateAsync(st, true, true);
 }
 
@@ -134,9 +220,14 @@ void onImDeactivate(void* data, zwp_input_method_v1* /*im*/, zwp_input_method_co
     bool wasCurrent = (st->activeContext == context);
     if (wasCurrent) {
         st->activeContext = nullptr;
+        st->hasCtx = false;
+        st->hasSelection = false;
+        st->hasTextAfterCursor = false;
+        st->isUrlBar = false;
     }
     zwp_input_method_context_v1_destroy(context);
     if (wasCurrent) {
+        sendInputContextAsync(st);
         sendDaemonStateAsync(st, false, true);
     }
 }

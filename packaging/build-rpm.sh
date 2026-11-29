@@ -5,14 +5,24 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${ROOT_DIR}/dist"
 mkdir -p "${OUT_DIR}"
 
+# Default to building inside the baseline Fedora/openSUSE container so Qt/glibc symbol
+# dependencies never get tied to the host distro (e.g. Arch Qt 6.12 breaking Fedora 45 Qt 6.11).
+USE_NATIVE_RPMBUILD=0
+if [ "${RPM_BUILD_NATIVE:-0}" = "1" ] && command -v rpmbuild >/dev/null 2>&1; then
+    USE_NATIVE_RPMBUILD=1
+fi
+
 RUNTIME=""
-if [ "${RPM_BUILD_CONTAINER:-0}" = "1" ] || ! command -v rpmbuild >/dev/null 2>&1; then
+if [ "${USE_NATIVE_RPMBUILD}" != "1" ]; then
     if command -v podman >/dev/null 2>&1; then
         RUNTIME="podman"
     elif command -v docker >/dev/null 2>&1; then
         RUNTIME="docker"
+    elif [ "${RPM_BUILD_CONTAINER:-0}" != "1" ] && command -v rpmbuild >/dev/null 2>&1 &&
+         [ -r /etc/os-release ] && grep -qiE '^(ID|ID_LIKE)=.*(fedora|rhel|centos|suse)' /etc/os-release; then
+        USE_NATIVE_RPMBUILD=1
     else
-        echo "Error: neither 'rpmbuild', 'podman' nor 'docker' is installed." >&2
+        echo "Error: neither 'podman' nor 'docker' is installed to build portable Fedora/openSUSE RPMs." >&2
         exit 1
     fi
 fi
@@ -58,7 +68,7 @@ build_one() {
     local spec_ver
     spec_ver=$(awk '/^Version:/{print $2; exit}' "${ROOT_DIR}/packaging/vnsnowkey.spec")
 
-    if [ "${RPM_BUILD_CONTAINER:-0}" != "1" ] && command -v rpmbuild >/dev/null 2>&1; then
+    if [ "${USE_NATIVE_RPMBUILD}" = "1" ]; then
         echo "==> [${target}] Building .rpm (${spec_ver}) natively using host rpmbuild..."
         mkdir -p "${OUT_DIR}/${target}"
         rm -rf /tmp/rpmbuild && mkdir -p /tmp/rpmbuild/{BUILD,RPMS,SOURCES,SPECS,SRPMS} "/tmp/vnsnowkey-${spec_ver}"

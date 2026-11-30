@@ -12,6 +12,7 @@
 #include "../focus/focus_tracker.hpp"
 #include "../focus/game_mode_monitor.hpp"
 #include "../input/evdev_capture.hpp"
+#include "../ipc/sysd_client.hpp"
 #include "../output/uinput_emitter.hpp"
 #include <QDBusContext>
 #include <QDBusServiceWatcher>
@@ -37,7 +38,10 @@ public:
         const UinputEmitter* emitter = nullptr,
         const EvdevCapture* capture = nullptr,
         const FocusTracker* focus = nullptr,
-        bool waylandImConnected = false);
+        bool waylandImConnected = false,
+        const SysdStatusSnapshot* sysdSnapshot = nullptr,
+        bool useSysd = false,
+        bool sysdConnected = false);
 
 public Q_SLOTS:
     bool Toggle();
@@ -80,16 +84,24 @@ private Q_SLOTS:
     void onKeyboardHotplug();
     void onXkbMappingChanged();
     void onXkbWatchdogTimer();
+    void onSysdReconnectTimer();
     void onPrepareForSleep(bool goingToSleep);
 
 private:
+    void handleIoLanguageToggled(bool newVie, uint64_t epoch, const std::string& appClassSnapshot);
+    void handleIoPanicTriggered();
+    bool tryConnectAndConfigureSysd();
+    void pushConfigToIo(bool effectiveVie);
+    void pushStateToIoAfterReconnect();
+    SysdStatusSnapshot fetchIoStatusSnapshot() const;
+
     void emitStateChangedSignal();
     void showOsdNotification(const QString& text);
     void updateGameModeForFocus(const std::string& appClass, bool isPasswordDialog);
     bool queryKWinTextInputSupported() const;
     void verifyAndEnsureXkbOverlay(bool allowReload, bool notifyOnFailure);
     void runXkbWatchdogCheck(bool forceCheck);
-    QString computeViInactiveReason() const;
+    QString computeViInactiveReason(const SysdStatusSnapshot* snap = nullptr) const;
 
     std::string configPath_;
     bool noGrab_ = false;
@@ -99,6 +111,21 @@ private:
     bamboo::SessionProcessor processor_;
     UinputEmitter emitter_;
     EvdevCapture capture_;
+    bool useSysd_ = false;
+    bool forceDirectIo_ = false;
+    std::string explicitDevicesPacked_;
+    mutable SysdClient sysdClient_;
+    QTimer sysdReconnectTimer_;
+    int cachedXkbFallbackMethod_ = -1;
+    std::optional<bool> cachedCapsHint_;
+    bool cachedInputHasContext_ = false;
+    bool cachedInputHasSelection_ = false;
+    bool cachedInputHasAfterCursor_ = false;
+    bool cachedInputIsUrlBar_ = false;
+    bool cachedGameChatActive_ = false;
+    bool cachedGameSignalControlled_ = false;
+    std::string cachedFocusAppClass_;
+    bool cachedFocusIsPassword_ = false;
     FocusTracker focusTracker_;
     GameModeMonitor gameModeMonitor_;
     QDBusServiceWatcher imBridgeWatcher_;

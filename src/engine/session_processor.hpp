@@ -33,11 +33,13 @@ struct SessionOptions {
 };
 
 struct KeyActionDiff {
-    bool passThrough = false;     // true if caller should just forward the raw key event
-    int backspaces = 0;           // number of Backspace taps to emit before replacement
-    std::u32string textToEmit;    // replacement Unicode characters to emit (or encoded if non-Unicode)
-    std::string encodedToEmit;    // UTF-8 string (in target charset) to emit
-    bool wasTransformed = false;  // true if Vietnamese transformation / backtrack / macro occurred
+    bool passThrough = false;          // true if caller should just forward the raw key event
+    int moveRightBeforeBackspaces = 0; // cursor steps right before backspacing (mid-word tone/mark edit)
+    int backspaces = 0;                // number of Backspace taps to emit before replacement
+    std::u32string textToEmit;         // replacement Unicode characters to emit (or encoded if non-Unicode)
+    std::string encodedToEmit;         // UTF-8 string (in target charset) to emit
+    int moveLeftAfterEmit = 0;         // cursor steps left after emitting to keep in-word offset
+    bool wasTransformed = false;       // true if Vietnamese transformation / backtrack / macro occurred
     bool wasMacroExpanded = false;
     bool wasRestored = false;
 };

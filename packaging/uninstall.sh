@@ -9,7 +9,7 @@ DIST_ARG=""
 DRY_RUN=0
 AUTO_YES=0
 KEEP_CONFIG=0
-REMOVE_INPUT_GROUP=0
+REMOVE_INPUT_GROUP=1
 
 usage() {
     cat <<'EOF'
@@ -21,7 +21,9 @@ Usage:
 Options:
   --distro <arch|deb|fedora|opensuse>  Force package family instead of auto-detecting
   --keep-config                        Keep ~/.config/vnsnowkey/ (settings, macros, profiles)
-  --remove-input-group                 Also remove current user from the 'input' group
+  --purge                              Full clean wipe including config & input/uinput groups (default)
+  --remove-input-group                 Remove target user from 'input'/'uinput' groups (default)
+  --keep-input-group                   Keep target user's membership in the 'input' group
   --yes, -y                            Pass non-interactive confirmation flags where supported
   --dry-run                            Print detected distro and actions without modifying system
   --help, -h                           Show this help message
@@ -39,8 +41,17 @@ while [ $# -gt 0 ]; do
             KEEP_CONFIG=1
             shift
             ;;
+        --purge)
+            KEEP_CONFIG=0
+            REMOVE_INPUT_GROUP=1
+            shift
+            ;;
         --remove-input-group)
             REMOVE_INPUT_GROUP=1
+            shift
+            ;;
+        --keep-input-group)
+            REMOVE_INPUT_GROUP=0
             shift
             ;;
         --yes|-y)
@@ -212,11 +223,27 @@ run_as_target_user() {
     if [ "$(id -u)" -ne 0 ]; then
         "$@"
     elif [ -n "${TARGET_USER}" ] && [ "${TARGET_USER}" != "root" ] && [ -n "${TARGET_UID}" ] && [ -S "/run/user/${TARGET_UID}/bus" ]; then
-        runuser -u "${TARGET_USER}" -- env \
-            HOME="${TARGET_HOME}" \
-            XDG_RUNTIME_DIR="/run/user/${TARGET_UID}" \
-            DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${TARGET_UID}/bus" \
-            "$@"
+        local _disp="${DISPLAY:-}"
+        local _xauth="${XAUTHORITY:-}"
+        if [ -z "${_disp}" ]; then
+            local _xsock=""
+            for _xsock in /tmp/.X11-unix/X*; do
+                [ -S "${_xsock}" ] || continue
+                _disp=":$(basename "${_xsock}" | sed 's/^X//')"
+                break
+            done
+        fi
+        if [ -z "${_xauth}" ] && [ -n "${TARGET_HOME}" ] && [ -f "${TARGET_HOME}/.Xauthority" ]; then
+            _xauth="${TARGET_HOME}/.Xauthority"
+        fi
+        local -a _env=(
+            "HOME=${TARGET_HOME}"
+            "XDG_RUNTIME_DIR=/run/user/${TARGET_UID}"
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${TARGET_UID}/bus"
+        )
+        [ -n "${_disp}" ] && _env+=("DISPLAY=${_disp}")
+        [ -n "${_xauth}" ] && _env+=("XAUTHORITY=${_xauth}")
+        runuser -u "${TARGET_USER}" -- env "${_env[@]}" "$@"
     else
         return 1
     fi
@@ -289,11 +316,15 @@ if command -v systemctl >/dev/null 2>&1; then
         run_user_quiet systemctl --user disable --now vnsnowkey-gui.service vnsnowkeyd.service
         run_user_quiet systemctl --user stop vnsnowkey-gui.service vnsnowkeyd.service vnsnowkey-im.service
     fi
+    if [ -d /run/systemd/system ]; then
+        run_root_quiet systemctl disable --now vnsnowkey.service
+    fi
 fi
 
 if [ "${DRY_RUN}" -eq 1 ]; then
-    echo "[dry-run] pkill exact processes: vnsnowkey-gui vnsnowkeyd vnsnowkey-im"
+    echo "[dry-run] pkill exact processes: vnsnowkey-sysd vnsnowkey-gui vnsnowkeyd vnsnowkey-im"
 elif command -v pkill >/dev/null 2>&1; then
+    run_root_quiet pkill -x vnsnowkey-sysd
     if [ -n "${TARGET_USER}" ] && [ "${TARGET_USER}" != "root" ]; then
         pkill -u "${TARGET_USER}" -x vnsnowkey-gui >/dev/null 2>&1 || true
         pkill -u "${TARGET_USER}" -x vnsnowkeyd >/dev/null 2>&1 || true
@@ -341,13 +372,20 @@ if [ -n "${TARGET_CONFIG_HOME}" ]; then
         rmdir "${XKB_DIR}/symbols" "${XKB_DIR}/types" "${XKB_DIR}" 2>/dev/null || true
     fi
 
-    # Remove legacy XDG autostart and user-level systemd overrides/wants symlinks
+    # Remove legacy XDG autostart, KWin/GNOME local overrides, and user-level systemd symlinks
     rm_user_path "${TARGET_CONFIG_HOME}/autostart/org.vnsnowkey.Autostart.desktop"
+    rm_user_path "${TARGET_CONFIG_HOME}/VNSnowKey"
     for svc in vnsnowkeyd.service vnsnowkey-gui.service vnsnowkey-im.service; do
         rm_user_path "${TARGET_CONFIG_HOME}/systemd/user/${svc}"
+        rm_user_path "${TARGET_CONFIG_HOME}/systemd/user/${svc}.d"
         rm_user_path "${TARGET_CONFIG_HOME}/systemd/user/default.target.wants/${svc}"
         rm_user_path "${TARGET_CONFIG_HOME}/systemd/user/graphical-session.target.wants/${svc}"
     done
+    if [ -n "${TARGET_HOME}" ]; then
+        for bin in vnsnowkey-sysd vnsnowkey vnsnowkeyd vnsnowkey-gui vnsnowkey-im; do
+            rm_user_path "${TARGET_HOME}/.local/bin/${bin}"
+        done
+    fi
 
     if [ "${KEEP_CONFIG}" -eq 0 ]; then
         rm_user_path "${TARGET_CONFIG_HOME}/vnsnowkey"
@@ -356,18 +394,25 @@ if [ -n "${TARGET_CONFIG_HOME}" ]; then
     fi
 fi
 
-if [ -n "${TARGET_DATA_HOME}" ] && [ -d "${TARGET_DATA_HOME}/icons/hicolor" ]; then
-    if [ "${DRY_RUN}" -eq 1 ]; then
-        echo "[dry-run] find ${TARGET_DATA_HOME}/icons/hicolor -iname '*vnsnowkey*' -delete"
-    else
-        find "${TARGET_DATA_HOME}/icons/hicolor" -iname '*vnsnowkey*' -delete 2>/dev/null || true
+if [ -n "${TARGET_DATA_HOME}" ]; then
+    if [ -d "${TARGET_DATA_HOME}/icons/hicolor" ]; then
+        if [ "${DRY_RUN}" -eq 1 ]; then
+            echo "[dry-run] find ${TARGET_DATA_HOME}/icons/hicolor -iname '*vnsnowkey*' -delete"
+        else
+            find "${TARGET_DATA_HOME}/icons/hicolor" -iname '*vnsnowkey*' -delete 2>/dev/null || true
+        fi
     fi
+    rm_user_path "${TARGET_DATA_HOME}/vnsnowkey"
+    rm_user_path "${TARGET_DATA_HOME}/kwin/scripts/vnsnowkey-focus"
+    rm_user_path "${TARGET_DATA_HOME}/gnome-shell/extensions/vnsnowkey-focus@vnsnowkey.org"
 fi
 if [ -n "${TARGET_CACHE_HOME}" ]; then
     rm_user_path "${TARGET_CACHE_HOME}/icon-cache.kcache"
+    rm_user_path "${TARGET_CACHE_HOME}/VNSnowKey"
 fi
 if [ -n "${TARGET_UID}" ]; then
     rm_user_path "/run/user/${TARGET_UID}/vnsnowkey-gui.lock"
+    rm_user_path "/run/user/${TARGET_UID}/vnsnowkey"
 fi
 rm_user_path "/tmp/vnsnowkey-gui.lock"
 
@@ -422,20 +467,28 @@ case "${FAMILY}" in
         ;;
 esac
 
-echo "==> 4. Cleaning any remaining system/source-installed files..."
-for prefix in /usr /usr/local; do
+echo "==> 4. Cleaning any remaining system/source-installed files and old permissions..."
+for prefix in /usr /usr/local /; do
+    _lib_base="${prefix%/}/lib"
+    [ "${prefix}" = "/" ] && _lib_base="/lib"
+    rm_root_path "${_lib_base}/udev/rules.d/70-vnsnowkey-uinput.rules"
+    rm_root_path "${_lib_base}/udev/rules.d/99-vnsnowkey-uinput.rules"
+    rm_root_path "${_lib_base}/udev/rules.d/99-vnsnowkey.rules"
+    rm_root_path "${_lib_base}/modules-load.d/vnsnowkey-uinput.conf"
+    rm_root_path "${_lib_base}/sysusers.d/vnsnowkey.conf"
+    rm_root_path "${_lib_base}/systemd/system/vnsnowkey.service"
+    rm_root_path "${_lib_base}/systemd/system-preset/90-vnsnowkey.preset"
+    rm_root_path "${_lib_base}/systemd/user/vnsnowkeyd.service"
+    rm_root_path "${_lib_base}/systemd/user/vnsnowkey-gui.service"
+    rm_root_path "${_lib_base}/systemd/user/vnsnowkey-im.service"
+    rm_root_path "${_lib_base}/systemd/user-preset/90-vnsnowkey.preset"
+    [ "${prefix}" = "/" ] && continue
+
+    rm_root_path "${prefix}/bin/vnsnowkey-sysd"
     rm_root_path "${prefix}/bin/vnsnowkey"
     rm_root_path "${prefix}/bin/vnsnowkeyd"
     rm_root_path "${prefix}/bin/vnsnowkey-gui"
     rm_root_path "${prefix}/bin/vnsnowkey-im"
-
-    rm_root_path "${prefix}/lib/udev/rules.d/70-vnsnowkey-uinput.rules"
-    rm_root_path "${prefix}/lib/udev/rules.d/99-vnsnowkey-uinput.rules"
-    rm_root_path "${prefix}/lib/modules-load.d/vnsnowkey-uinput.conf"
-
-    rm_root_path "${prefix}/lib/systemd/user/vnsnowkeyd.service"
-    rm_root_path "${prefix}/lib/systemd/user/vnsnowkey-gui.service"
-    rm_root_path "${prefix}/lib/systemd/user/vnsnowkey-im.service"
 
     rm_root_path "${prefix}/share/applications/org.vnsnowkey.App.desktop"
     rm_root_path "${prefix}/share/applications/org.vnsnowkey.InputMethod.desktop"
@@ -451,21 +504,68 @@ done
 
 rm_root_path "/etc/udev/rules.d/70-vnsnowkey-uinput.rules"
 rm_root_path "/etc/udev/rules.d/99-vnsnowkey-uinput.rules"
+rm_root_path "/etc/udev/rules.d/99-vnsnowkey.rules"
 rm_root_path "/etc/modules-load.d/vnsnowkey-uinput.conf"
+rm_root_path "/etc/sysusers.d/vnsnowkey.conf"
+rm_root_path "/etc/systemd/system/vnsnowkey.service"
+rm_root_path "/etc/systemd/system/vnsnowkey.service.d"
+rm_root_path "/etc/systemd/system/multi-user.target.wants/vnsnowkey.service"
 rm_root_path "/etc/xdg/autostart/org.vnsnowkey.Autostart.desktop"
-rm_root_path "/etc/systemd/user/vnsnowkeyd.service"
-rm_root_path "/etc/systemd/user/vnsnowkey-gui.service"
+for svc in vnsnowkeyd.service vnsnowkey-gui.service vnsnowkey-im.service; do
+    rm_root_path "/etc/systemd/user/${svc}"
+    rm_root_path "/etc/systemd/user/${svc}.d"
+    rm_root_path "/etc/systemd/user/default.target.wants/${svc}"
+    rm_root_path "/etc/systemd/user/graphical-session.target.wants/${svc}"
+done
+rm_root_path "/run/vnsnowkey"
 
-echo "==> 5. Refreshing systemd, udev, XKB, icon and desktop caches..."
+# Remove dedicated 'vnsnowkey' system account and group if present
+if [ "${DRY_RUN}" -eq 1 ]; then
+    echo "[dry-run] root: remove system user/group 'vnsnowkey' if present"
+else
+    if getent passwd vnsnowkey >/dev/null 2>&1; then
+        run_root_quiet userdel vnsnowkey
+        run_root_quiet deluser --system vnsnowkey
+    fi
+    if getent group vnsnowkey >/dev/null 2>&1; then
+        run_root_quiet groupdel vnsnowkey
+        run_root_quiet delgroup --system vnsnowkey
+    fi
+fi
+
+# Strip legacy 'input' and 'uinput' group permissions from target user
+if [ "${REMOVE_INPUT_GROUP}" -eq 1 ] && [ -n "${TARGET_USER}" ] && [ "${TARGET_USER}" != "root" ] && id "${TARGET_USER}" >/dev/null 2>&1; then
+    for _grp in input uinput; do
+        if id -nG "${TARGET_USER}" | tr ' ' '\n' | grep -qx "${_grp}"; then
+            echo "  [-] Removing user '${TARGET_USER}' from legacy '${_grp}' group..."
+            run_root gpasswd -d "${TARGET_USER}" "${_grp}" || true
+        fi
+    done
+fi
+
+echo "==> 5. Refreshing systemd, udev (closing live input/uinput ACLs), XKB (Wayland & X11), and caches..."
 if command -v systemctl >/dev/null 2>&1; then
+    if [ "${DRY_RUN}" -eq 1 ] || [ -d /run/systemd/system ]; then
+        run_root_quiet systemctl daemon-reload
+        run_root_quiet systemctl reset-failed vnsnowkey.service
+    fi
     if [ "${DRY_RUN}" -eq 1 ] || run_as_target_user systemctl --user show-environment >/dev/null 2>&1; then
         run_user_quiet systemctl --user daemon-reload
-        run_user_quiet systemctl --user reset-failed vnsnowkeyd.service vnsnowkey-gui.service
+        run_user_quiet systemctl --user reset-failed vnsnowkeyd.service vnsnowkey-gui.service vnsnowkey-im.service
     fi
 fi
 
 if command -v udevadm >/dev/null 2>&1; then
     run_root_quiet udevadm control --reload-rules
+    run_root_quiet udevadm settle --timeout=3
+    if [ "${DRY_RUN}" -eq 1 ]; then
+        echo "[dry-run] root: setfacl -b /dev/input/event* /dev/uinput"
+    elif command -v setfacl >/dev/null 2>&1; then
+        run_root sh -c 'setfacl -b /dev/input/event* /dev/uinput >/dev/null 2>&1 || true'
+    fi
+    run_root_quiet udevadm trigger --subsystem-match=misc --action=change
+    run_root_quiet udevadm trigger --subsystem-match=input --action=change
+    run_root_quiet udevadm settle --timeout=3
 fi
 
 if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -d /usr/share/icons/hicolor ]; then
@@ -480,7 +580,7 @@ if command -v kbuildsycoca6 >/dev/null 2>&1; then
     run_user_quiet kbuildsycoca6 --noincremental
 fi
 
-# Reload compositor XKB so removed ~/.config/xkb overlay takes effect cleanly
+# Reload Wayland & X11 XKB keymaps so removed ~/.config/xkb overlay takes effect immediately
 if command -v hyprctl >/dev/null 2>&1 && [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
     run_user_quiet hyprctl keyword input:kb_layout us
 elif command -v swaymsg >/dev/null 2>&1 && [ -n "${SWAYSOCK:-}" ]; then
@@ -490,19 +590,17 @@ elif command -v qdbus6 >/dev/null 2>&1; then
 elif command -v qdbus >/dev/null 2>&1; then
     run_user_quiet qdbus org.kde.KWin /KWin reconfigure
 fi
-
-if [ "${REMOVE_INPUT_GROUP}" -eq 1 ] && [ -n "${TARGET_USER}" ] && [ "${TARGET_USER}" != "root" ] && id "${TARGET_USER}" >/dev/null 2>&1; then
-    if id -nG "${TARGET_USER}" | tr ' ' '\n' | grep -qx "input"; then
-        run_root gpasswd -d "${TARGET_USER}" input || true
-    fi
+if command -v setxkbmap >/dev/null 2>&1; then
+    run_user_quiet setxkbmap -layout us
 fi
 
 echo ""
-echo "==> VNSnowKey has been cleanly uninstalled!"
-if [ "${REMOVE_INPUT_GROUP}" -eq 0 ] && [ -n "${TARGET_USER}" ] && [ "${TARGET_USER}" != "root" ] && id "${TARGET_USER}" >/dev/null 2>&1; then
+echo "==> VNSnowKey and all old input/uinput permissions have been cleanly uninstalled!"
+if [ "${REMOVE_INPUT_GROUP}" -eq 1 ] && [ -n "${TARGET_USER}" ] && [ "${TARGET_USER}" != "root" ]; then
+    echo "  [i] Note: If '${TARGET_USER}' was in 'input'/'uinput', log out and back in once so all"
+    echo "      session processes drop the old supplementary group token completely."
+elif [ "${REMOVE_INPUT_GROUP}" -eq 0 ] && [ -n "${TARGET_USER}" ] && [ "${TARGET_USER}" != "root" ] && id "${TARGET_USER}" >/dev/null 2>&1; then
     if id -nG "${TARGET_USER}" | tr ' ' '\n' | grep -qx "input"; then
-        echo "  [i] User '${TARGET_USER}' remains in the 'input' group (left untouched because"
-        echo "      other tools/controllers may use it). To remove it as well, run:"
-        echo "      ./uninstall.sh --remove-input-group   (or: sudo gpasswd -d ${TARGET_USER} input)"
+        echo "  [i] User '${TARGET_USER}' kept in 'input' group (--keep-input-group)."
     fi
 fi

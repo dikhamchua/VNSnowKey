@@ -720,6 +720,46 @@ int main(int argc, char* argv[]) {
     typePhysicalString("f ");
     EXPECT_STR_EQ(u32ToUtf8(screen.text), "toà ");
 
+    // Mid-word arrow Left x2 + tone edit via XKB over uinput ("to|án" + 'f' -> "to|àn", "đư|ợc" + 's' -> "đư|ớc")
+    screen.clear();
+    typePhysicalString("toans");
+    virtKbd.tapKey(KEY_LEFT);
+    virtKbd.tapKey(KEY_LEFT);
+    drainDaemonOutput(outEvFd, screen, 15);
+    typePhysicalString("f");
+    EXPECT_STR_EQ(u32ToUtf8(screen.text), "toàn");
+    virtKbd.tapKey(KEY_RIGHT);
+    virtKbd.tapKey(KEY_RIGHT);
+    typePhysicalString(" hocj");
+    EXPECT_STR_EQ(u32ToUtf8(screen.text), "toàn học");
+    for (int i = 0; i < 6; ++i) virtKbd.tapKey(KEY_LEFT); // into "to|àn"
+    drainDaemonOutput(outEvFd, screen, 15);
+    typePhysicalString("s");
+    EXPECT_STR_EQ(u32ToUtf8(screen.text), "toán học");
+
+    virtKbd.tapKey(KEY_UP);
+    drainDaemonOutput(outEvFd, screen, 15);
+    screen.clear();
+    typePhysicalString("dduwowcj");
+    virtKbd.tapKey(KEY_LEFT);
+    virtKbd.tapKey(KEY_LEFT);
+    drainDaemonOutput(outEvFd, screen, 15);
+    typePhysicalString("s");
+    EXPECT_STR_EQ(u32ToUtf8(screen.text), "đước");
+
+    // Held KEY_LEFT repeat (value == 2) on non-EV_REP fd resets safely without corrupting text
+    virtKbd.tapKey(KEY_UP);
+    drainDaemonOutput(outEvFd, screen, 15);
+    screen.clear();
+    typePhysicalString("toan ");
+    virtKbd.emitKey(KEY_LEFT, 1);
+    virtKbd.emitKey(KEY_LEFT, 2);
+    virtKbd.emitKey(KEY_LEFT, 0);
+    drainDaemonOutput(outEvFd, screen, 15);
+    // Must not emit rogue Backspaces over stale word after repeat reset
+    typePhysicalString("f");
+    EXPECT_BOOL_EQ(u32ToUtf8(screen.text).find("ò") == std::string::npos, true);
+
     // Custom Hotkeys: update config to Alt+Shift, F8, Ctrl+Alt+F12 and ReloadConfig via CLI/D-Bus
     Config customHkCfg = Config::loadFromFile(tmpDir + "/vnsnowkey/config.toml");
     customHkCfg.shortcuts.togglePrimary = "Alt+Shift";

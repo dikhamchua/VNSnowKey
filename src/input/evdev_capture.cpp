@@ -239,6 +239,10 @@ bool EvdevCapture::tryAddDevice(const std::string& devPath, bool forceKeyboard) 
             return false;
         }
         if (devFd < 0) return false;
+        int curFlags = ::fcntl(devFd, F_GETFL, 0);
+        if (curFlags >= 0 && !(curFlags & O_NONBLOCK)) {
+            ::fcntl(devFd, F_SETFL, curFlags | O_NONBLOCK);
+        }
         GrabbedDeviceInfo info;
         info.fd = devFd;
         info.path = devPath;
@@ -307,6 +311,13 @@ bool EvdevCapture::tryAddDevice(const std::string& devPath, bool forceKeyboard) 
     info.name = devName;
     info.isKeyboard = isKbd;
     info.isMouse = isMouse;
+    info.hasRepeat = testBit(evBits, EV_REP);
+    if (info.hasRepeat) {
+        int rep[2]{};
+        if (::ioctl(fd, EVIOCGREP, rep) == 0 && (rep[0] <= 0 || rep[1] <= 0)) {
+            info.hasRepeat = false;
+        }
+    }
 
     if (isKbd && !safeMode_.load()) {
         waitAllKeysReleased(fd, 1500);
@@ -1137,8 +1148,10 @@ void EvdevCapture::resetInputTrackingState() {
     rightMeta_ = false;
     armedModMask_ = 0;
     forwardedKeys_.reset();
+    tapSwallowedNavKeys_.reset();
     swallowedKeys_.reset();
     suppressedModReleases_.reset();
+    navHoldActive_ = false;
 }
 
 bool EvdevCapture::triggerModifierOnlyHotkey(uint8_t modMask) {
@@ -1375,7 +1388,20 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
 
     // 4. Key release (value == 0) of normal keys
     if (value == 0) {
+        if (tapSwallowedNavKeys_.test(code)) {
+            tapSwallowedNavKeys_.set(code, false);
+            return;
+        }
         if (forwardedKeys_.test(code)) {
+            if ((code == KEY_LEFT || code == KEY_RIGHT) && navHoldActive_) {
+                auto holdMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - navHoldStartTime_).count();
+                if (holdMs >= 220) {
+                    processor_.reset();
+                    editLocation_ = EditLocation::MidText;
+                    typedSinceBoundary_ = -1;
+                }
+                navHoldActive_ = false;
+            }
             forwardedKeys_.set(code, false);
             enqueueRawKey(code, 0);
         }
@@ -1579,20 +1605,57 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
                 imContextValid_ = false;
             }
         } else if (!anyShift && (code == KEY_LEFT || code == KEY_RIGHT || code == KEY_DELETE)) {
-            if (code == KEY_LEFT) {
-                imContextValid_ = false;
-                const bool atTrackedStart =
-                    !processor_.hasUndoableHistory() && processor_.cursorInWord() == 0;
-                processor_.moveCursorLeft();
-                if (atTrackedStart) {
-                    editLocation_ = EditLocation::MidText;
-                    typedSinceBoundary_ = -1;
+            auto stepNavKey = [&]() {
+                if (code == KEY_LEFT) {
+                    imContextValid_ = false;
+                    const bool atTrackedStart =
+                        !processor_.hasUndoableHistory() && processor_.cursorInWord() == 0;
+                    processor_.moveCursorLeft();
+                    if (atTrackedStart) {
+                        editLocation_ = EditLocation::MidText;
+                        typedSinceBoundary_ = -1;
+                    }
+                } else if (code == KEY_RIGHT) {
+                    processor_.moveCursorRight();
+                } else {
+                    processor_.processDelete();
                 }
-            } else if (code == KEY_RIGHT) {
-                processor_.moveCursorRight();
-            } else {
-                processor_.processDelete();
+            };
+
+            auto devItNav = devicesByFd_.find(sourceFd);
+            const bool devHasRepeat = (devItNav != devicesByFd_.end() && devItNav->second.hasRepeat);
+            const bool hasTrackedCursorState =
+                !processor_.currentDisplayedWord().empty() ||
+                processor_.hasUndoableHistory() ||
+                processor_.hasRightContext();
+
+            if (devHasRepeat && (tapSwallowedNavKeys_.test(code) || (value == 1 && hasTrackedCursorState))) {
+                // Convert EV_REP arrow/delete press + repeat ticks into discrete 1->0 taps so
+                // Wayland/X11 compositors never run an independent auto-repeat clock out of sync
+                // with SessionProcessor cursor tracking.
+                tapSwallowedNavKeys_.set(code, true);
+                stepNavKey();
+                enqueuePassTap(code, tapHoldUs);
+                return;
             }
+
+            if (value == 1) {
+                stepNavKey();
+                if (!devHasRepeat && (code == KEY_LEFT || code == KEY_RIGHT)) {
+                    navHoldStartTime_ = now;
+                    navHoldActive_ = true;
+                }
+            } else if (value == 2 && !devHasRepeat) {
+                // Device lacks EV_REP: compositor auto-repeat cannot match evdev 1-for-1, so reset
+                // safely instead of editing wrong letters in the word buffer.
+                processor_.reset();
+                editLocation_ = EditLocation::MidText;
+                typedSinceBoundary_ = -1;
+                navHoldActive_ = false;
+            }
+            forwardedKeys_.set(code, true);
+            enqueueRawKey(code, value);
+            return;
         } else {
             if (code == KEY_END && !anyShift) {
                 editLocation_ = EditLocation::FreshEnd;
@@ -1644,6 +1707,8 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
         onGameChatKey_(false);
     }
 
+    const bool hadRightCursorBeforeKey =
+        processor_.hasRightContext() || (processor_.cursorInWord() < processor_.currentDisplayedWord().size());
     auto diff = processor_.processPrintableKey(ch);
     const bool isAsciiAlpha = (ch >= U'a' && ch <= U'z') || (ch >= U'A' && ch <= U'Z');
     if (diff.passThrough) {
@@ -1661,9 +1726,18 @@ void EvdevCapture::handleKeyboardEvent(int sourceFd, const input_event& ev, bool
             enqueuePassTap(code, tapHoldUs);
         }
     } else {
-        const AutocompleteFixMode fixMode = resolveAutocompleteFixModeLocked(autocompleteFix);
+        const AutocompleteFixMode fixMode =
+            (hadRightCursorBeforeKey || diff.moveRightBeforeBackspaces > 0 || diff.moveLeftAfterEmit > 0)
+                ? AutocompleteFixMode::None
+                : resolveAutocompleteFixModeLocked(autocompleteFix);
+        for (int m = 0; m < diff.moveRightBeforeBackspaces; ++m) {
+            enqueuePassTap(KEY_RIGHT, tapHoldUs);
+        }
         enqueueEmitDiff(diff.backspaces, diff.textToEmit, diff.encodedToEmit,
                         outMethod, delayUs, fixMode, config_.clipboardRestoreDelayMs, compLock);
+        for (int m = 0; m < diff.moveLeftAfterEmit; ++m) {
+            enqueuePassTap(KEY_LEFT, tapHoldUs);
+        }
     }
     if (typedSinceBoundary_ >= 0) {
         ++typedSinceBoundary_;

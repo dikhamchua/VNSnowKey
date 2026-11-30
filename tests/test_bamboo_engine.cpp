@@ -807,11 +807,14 @@ std::string simulateCursorSession(SessionProcessor& sp, std::string_view ops) {
                 screen.insert(cursor, 1, c);
                 ++cursor;
             } else {
+                cursor = std::min(screen.size(), cursor + static_cast<size_t>(std::max(0, diff.moveRightBeforeBackspaces)));
                 int bs = std::min<int>(diff.backspaces, static_cast<int>(cursor));
                 screen.erase(cursor - bs, bs);
                 cursor -= bs;
                 screen.insert(cursor, diff.textToEmit);
                 cursor += diff.textToEmit.size();
+                size_t moveL = static_cast<size_t>(std::max(0, diff.moveLeftAfterEmit));
+                cursor = (cursor > moveL) ? (cursor - moveL) : 0;
             }
         }
     }
@@ -850,6 +853,37 @@ void testArrowKeyCursorNavigation() {
 
     // Move Left across Space into "việt", Backspace 't', retype 't', move Right across Space, type "nam " -> "việt nam "
     EXPECT_STR_EQ(simulateCursorSession(sp, "vieejt <\bt>nam "), "việt nam ");
+    sp.reset();
+
+    // Mid-word arrow navigation + tone/mark editing without double-tone corruption ("tòán", "đứợc", "nguỳẽn")
+    EXPECT_STR_EQ(simulateCursorSession(sp, "toans<<f"), "toàn");
+    sp.reset();
+    EXPECT_STR_EQ(simulateCursorSession(sp, "toans<<fs"), "toán");
+    sp.reset();
+    EXPECT_STR_EQ(simulateCursorSession(sp, "toans<<z"), "toan");
+    sp.reset();
+    EXPECT_STR_EQ(simulateCursorSession(sp, "dduwowcj<<s>> "), "đước ");
+    sp.reset();
+    EXPECT_STR_EQ(simulateCursorSession(sp, "nguyenx<<f"), "nguyèn");
+    sp.reset();
+    EXPECT_STR_EQ(simulateCursorSession(sp, "nguyeenx<<f"), "nguyền");
+    sp.reset();
+    EXPECT_STR_EQ(simulateCursorSession(sp, "giam<<s"), "giám");
+    sp.reset();
+    EXPECT_STR_EQ(simulateCursorSession(sp, "choi<w"), "chơi");
+    sp.reset();
+    EXPECT_STR_EQ(simulateCursorSession(sp, "chao<<f"), "chào");
+    sp.reset();
+    EXPECT_STR_EQ(simulateCursorSession(sp, "toans hocj<<<<<<<f>>>>>s"), "toàn hóc");
+    sp.reset();
+    // Non-modifier letter insertion inside word still inserts cleanly at cursor
+    EXPECT_STR_EQ(simulateCursorSession(sp, "coi<<h"), "choi");
+    sp.reset();
+    // Navigating back to start of word then adjusting Right + tone edits accurately
+    EXPECT_STR_EQ(simulateCursorSession(sp, "hom qua<<<<<<<>>o"), "hôm qua");
+    sp.reset();
+    // Typing after stepping past left boundary resets safely instead of mangling right-hand words
+    EXPECT_STR_EQ(simulateCursorSession(sp, "hoa<<<<f"), "fhoa");
     sp.reset();
 
     // Stepping past left boundary resets history safely
@@ -1415,6 +1449,34 @@ void testVietnameseContinuityAndMixedEdgeCases() {
         sp.reset();
         EXPECT_STR_EQ(simulateSessionTyping(sp, "github tieengs vieetj "),
                       autoRestore ? "github tiếng việt " : "github tiếng việt ");
+    }
+
+    // Regression: Telex double-'w' Mark::Raw undo (e.g. wwayland\b -> waylan) must not lose the
+    // second 'w' from rawKeys_ and snap back into "ưaylan" when backspacing from the end.
+    for (bool autoRestore : {false, true}) {
+        SessionProcessor sp;
+        SessionOptions opts;
+        opts.inputMethodName = "Telex";
+        opts.autoRestoreEnglish = autoRestore;
+        opts.spellCheckEnabled = true;
+        opts.freeToneMarking = true;
+        opts.modernToneStyle = true;
+        sp.setOptions(opts);
+
+        const std::pair<const char*, const char*> telexCases[] = {
+            {"wwayland\b",   autoRestore ? "wwaylan" : "waylan"},
+            {"wwayland\b\b", autoRestore ? "wwayla"  : "wayla"},
+            {"Wwayland\b",   autoRestore ? "Wwaylan" : "Waylan"},
+            {"wwebsite\b",   autoRestore ? "wwebsit" : "websit"},
+            {"wwa\ba",       autoRestore ? "wwa"     : "wa"},
+            {"ww\b",         ""},
+            {"ww\bw",        "ư"},
+            {"wwaanss\b",    autoRestore ? "wwaans"  : "wâns"},
+        };
+        for (const auto& c : telexCases) {
+            sp.reset();
+            EXPECT_STR_EQ(simulateSessionTyping(sp, c.first), c.second);
+        }
     }
 
     // Also verify English token + Space + Vietnamese when autoRestoreEnglish = true

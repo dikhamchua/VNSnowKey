@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           vnsnowkey
-Version:        2.0.4
+Version:        3.0.0
 Release:        1
 Summary:        Vietnamese Input Method for Linux Wayland and X11
 
@@ -56,15 +56,32 @@ rm -rf %{buildroot}/usr/share/licenses/vnsnowkey
 
 %post
 rm -f /etc/xdg/autostart/org.vnsnowkey.Autostart.desktop
-rm -f /etc/udev/rules.d/99-vnsnowkey-uinput.rules /usr/lib/udev/rules.d/99-vnsnowkey-uinput.rules
+rm -f /etc/udev/rules.d/70-vnsnowkey-uinput.rules /usr/local/lib/udev/rules.d/70-vnsnowkey-uinput.rules /etc/udev/rules.d/99-vnsnowkey-uinput.rules /usr/lib/udev/rules.d/99-vnsnowkey-uinput.rules /etc/udev/rules.d/99-vnsnowkey.rules /usr/lib/udev/rules.d/99-vnsnowkey.rules
 if [ -e /proc/modules ] && command -v modprobe >/dev/null 2>&1; then
     modprobe uinput >/dev/null 2>&1 || true
 fi
+if command -v systemd-sysusers >/dev/null 2>&1; then
+    systemd-sysusers /usr/lib/sysusers.d/vnsnowkey.conf >/dev/null 2>&1 || true
+fi
+if ! getent passwd vnsnowkey >/dev/null 2>&1; then
+    useradd -r -s /sbin/nologin -d /nonexistent -U vnsnowkey >/dev/null 2>&1 || true
+fi
+if getent group input >/dev/null 2>&1; then
+    usermod -aG input vnsnowkey >/dev/null 2>&1 || true
+fi
 udevadm control --reload-rules >/dev/null 2>&1 || true
 udevadm settle --timeout=3 >/dev/null 2>&1 || true
+if command -v setfacl >/dev/null 2>&1; then
+    setfacl -b /dev/input/event* /dev/uinput >/dev/null 2>&1 || true
+fi
 udevadm trigger --subsystem-match=misc --action=change >/dev/null 2>&1 || true
 udevadm trigger --subsystem-match=input --action=change >/dev/null 2>&1 || true
 udevadm settle --timeout=3 >/dev/null 2>&1 || true
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable --now vnsnowkey.service >/dev/null 2>&1 || true
+    systemctl try-restart vnsnowkey.service >/dev/null 2>&1 || true
+fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
 fi
@@ -84,9 +101,6 @@ done
 
 for _u in ${_target_users}; do
     [ -n "${_u}" ] && [ "${_u}" != "root" ] && id "${_u}" >/dev/null 2>&1 || continue
-    if ! id -nG "${_u}" | tr ' ' '\n' | grep -qx "input"; then
-        usermod -aG input "${_u}" >/dev/null 2>&1 || true
-    fi
     _u_uid="$(id -u "${_u}" 2>/dev/null || true)"
     _u_home="$(getent passwd "${_u}" 2>/dev/null | cut -d: -f6 || true)"
     if [ -n "${_u_uid}" ] && [ -S "/run/user/${_u_uid}/bus" ]; then
@@ -148,23 +162,58 @@ for _u in ${_target_users}; do
         fi
     fi
 done
-echo "==> VNSnowKey has been installed."
-echo "==> 1. Ensure 'uinput' is loaded and add your user to 'input':"
-echo "       sudo modprobe uinput && sudo usermod -aG input \$USER"
-echo "==> 2. Log out and back in, then enable user services:"
+echo "==> VNSnowKey has been installed (privilege-separated input mode)."
+echo "==> 1. Ensure system I/O service is active (no 'input' group needed for your user):"
+echo "       sudo systemctl enable --now vnsnowkey.service"
+echo "==> 2. Enable user session services:"
 echo "       systemctl --user daemon-reload && systemctl --user enable --now vnsnowkeyd.service vnsnowkey-gui.service"
 echo "==> 3. Desktop-specific extras:"
 echo "       - GNOME Wayland: gnome-extensions enable vnsnowkey-focus@vnsnowkey.org appindicatorsupport@rgcjonas.gmail.com"
 echo "       - KDE Plasma:    System Settings -> Keyboard -> Virtual Keyboard -> VNSnowKey"
 
+%preun
+if [ $1 -eq 0 ]; then
+    if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+        systemctl disable --now vnsnowkey.service >/dev/null 2>&1 || true
+    fi
+    if command -v pkill >/dev/null 2>&1; then
+        pkill -x vnsnowkey-sysd >/dev/null 2>&1 || true
+    fi
+fi
+
+%postun
+if [ $1 -eq 0 ]; then
+    rm -rf /run/vnsnowkey
+    if command -v udevadm >/dev/null 2>&1; then
+        udevadm control --reload-rules >/dev/null 2>&1 || true
+        udevadm settle --timeout=3 >/dev/null 2>&1 || true
+        if command -v setfacl >/dev/null 2>&1; then
+            setfacl -b /dev/input/event* /dev/uinput >/dev/null 2>&1 || true
+        fi
+        udevadm trigger --subsystem-match=misc --action=change >/dev/null 2>&1 || true
+        udevadm trigger --subsystem-match=input --action=change >/dev/null 2>&1 || true
+        udevadm settle --timeout=3 >/dev/null 2>&1 || true
+    fi
+    if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -d /usr/share/icons/hicolor ]; then
+        gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+    fi
+fi
+
 %files
 %license LICENSE CREDITS
+%{_bindir}/vnsnowkey-sysd
 %{_bindir}/vnsnowkeyd
 %{_bindir}/vnsnowkey
 %{_bindir}/vnsnowkey-gui
 %{_bindir}/vnsnowkey-im
 /usr/lib/udev/rules.d/70-vnsnowkey-uinput.rules
 /usr/lib/modules-load.d/vnsnowkey-uinput.conf
+/usr/lib/sysusers.d/vnsnowkey.conf
+/usr/lib/systemd/system/vnsnowkey.service
+/usr/lib/systemd/system-preset/90-vnsnowkey.preset
 /usr/lib/systemd/user/vnsnowkeyd.service
 /usr/lib/systemd/user/vnsnowkey-gui.service
 /usr/lib/systemd/user-preset/90-vnsnowkey.preset
@@ -178,6 +227,11 @@ echo "       - KDE Plasma:    System Settings -> Keyboard -> Virtual Keyboard ->
 %{_datadir}/icons/hicolor/scalable/status/vnsnowkey-en-symbolic.svg
 
 %changelog
+* Mon Nov 30 2026 VNSnowKey Contributors <vnsnowkey@localhost> - 3.0.0-1
+- Introduce privilege-separated system I/O daemon (vnsnowkey-sysd) running as sandboxed 'vnsnowkey' system user with SO_PEERCRED, systemd-logind seat check, and /proc/<pid>/exe validation; zero IPC latency overhead on hot typing path.
+- Remove udev uaccess ACLs on /dev/input/event* and /dev/uinput and stop adding regular desktop users to 'input' group across all distros.
+- Fix GNOME Shell Top Bar PanelIndicator (Gio.bus_watch_name + GNOME 49+ Clutter.ClickGesture) and harden cross-distro/X11/Wayland uninstaller and post-remove scripts.
+
 * Sun Nov 29 2026 VNSnowKey Contributors <vnsnowkey@localhost> - 2.0.4-1
 - Synchronize multi-desktop tray single left-click VI/EN toggle across KDE Plasma (SniTrayBackend KDE 6 D-Bus compliance) and GNOME Shell (native Top Bar PanelIndicator overriding vfunc_event with automatic AppIndicator suppression).
 - Unify autostart across RPM/DEB/Arch (90-vnsnowkey.preset, udevadm settle, Discover/PackageKit user detection, enable --now, and GUI daemon auto-launch).

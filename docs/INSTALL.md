@@ -1,4 +1,4 @@
-# Hướng dẫn cài đặt VNSnowKey (`2.0.4`)
+# Hướng dẫn cài đặt VNSnowKey (`3.0.0`)
 
 VNSnowKey là bộ gõ Tiếng Việt cho Linux Wayland và X11, hỗ trợ **KDE Plasma, GNOME, Hyprland, Sway và X11**.
 
@@ -31,49 +31,52 @@ sha256sum -c SHA256SUMS --ignore-missing
 
 ### Arch Linux (Arch, CachyOS, EndeavourOS, Manjaro)
 ```bash
-sudo pacman -U vnsnowkey-2.0.4-x86_64.pkg.tar.zst
+sudo pacman -U vnsnowkey-3.0.0-x86_64.pkg.tar.zst
 ```
 
 ### Ubuntu / Debian (Ubuntu 24.04+, Debian 12+, Linux Mint, Pop!_OS, KDE Neon)
 ```bash
 sudo apt update
-sudo apt install --reinstall ./vnsnowkey_2.0.4_amd64.deb
+sudo apt install --reinstall ./vnsnowkey_3.0.0_amd64.deb
 ```
-> Lưu ý giữ `./` ở đầu đường dẫn để `apt` hiểu là cài file cục bộ và tự tải các thư viện Qt6 phụ thuộc (`--reinstall` giúp cài đè được cả khi máy đang có sẵn bản `2.0.4` trước đó).
+> Lưu ý giữ `./` ở đầu đường dẫn để `apt` hiểu là cài file cục bộ và tự tải các thư viện Qt6 phụ thuộc (`--reinstall` giúp cài đè được cả khi máy đang có sẵn bản `3.0.0` trước đó).
 
 ### Fedora (Fedora 41+)
 ```bash
 # Cài lần đầu hoặc nâng cấp lên bản mới:
-sudo dnf install ./vnsnowkey-2.0.4-x86_64.rpm
+sudo dnf install ./vnsnowkey-3.0.0-x86_64.rpm
 
 # Hoặc cài đè lại khi máy đã cài đúng cùng phiên bản:
-sudo dnf reinstall ./vnsnowkey-2.0.4-x86_64.rpm
+sudo dnf reinstall ./vnsnowkey-3.0.0-x86_64.rpm
 ```
 
 ### openSUSE Tumbleweed
 ```bash
-sudo zypper install --allow-unsigned-rpm --force ./vnsnowkey-2.0.4-x86_64.rpm
+sudo zypper install --allow-unsigned-rpm --force ./vnsnowkey-3.0.0-x86_64.rpm
 ```
 *(Cần cờ `--allow-unsigned-rpm` khi cài file `.rpm` nội bộ chưa ký GPG key công khai.)*
 
 ---
 
-## 4. Kích hoạt quyền `/dev/uinput` và dịch vụ nền (lần đầu cài)
+## 4. Kích hoạt dịch vụ tách quyền `/dev/uinput` và dịch vụ nền
 
-Trên **mọi distro**, thực hiện 1 lần sau khi cài gói:
+Từ **3.0.0**, VNSnowKey chạy lõi đọc/ghi thiết bị (`vnsnowkey-sysd`) dưới tài khoản hệ thống riêng `vnsnowkey` — **tài khoản người dùng thường KHÔNG cần thuộc nhóm `input`**. Khi cài từ gói hoặc `./install.sh`, bộ cài tự động thiết lập sẵn; nếu cài thủ công từ mã nguồn, thực hiện:
 
 ```bash
+sudo systemd-sysusers
 sudo modprobe uinput
-sudo usermod -aG input "$USER"
 sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=misc --subsystem-match=input
+sudo systemctl daemon-reload && sudo systemctl enable --now vnsnowkey.service
 ```
 
-Sau đó **đăng xuất (log out) và đăng nhập lại** để nhóm `input` có hiệu lực, rồi bật service chạy ngầm:
+Sau đó bật service người dùng:
 
 ```bash
 systemctl --user daemon-reload
 systemctl --user enable --now vnsnowkeyd.service vnsnowkey-gui.service
 ```
+
+*(Nếu nâng cấp từ bản cũ `< 3.0.0` từng thêm user vào nhóm `input`, bạn có thể gỡ để khóa chặt: `sudo gpasswd -d "$USER" input` rồi đăng xuất/đăng nhập lại.)*
 
 *(Nếu nâng cấp từ bản cũ trên máy đang chạy, chỉ cần restart lại service:)*
 ```bash
@@ -122,7 +125,7 @@ chmod +x uninstall.sh
 Tuỳ chọn hữu ích:
 - Xem trước các lệnh sẽ thực hiện mà không thay đổi hệ thống: `./uninstall.sh --dry-run`
 - Giữ lại cấu hình & macro (`~/.config/vnsnowkey/`): `./uninstall.sh --keep-config`
-- Gỡ luôn user khỏi nhóm `input`: `./uninstall.sh --remove-input-group`
+- Giữ lại nhóm `input` cho user (mặc định sẽ gỡ sạch quyền `input`/`uinput` cũ): `./uninstall.sh --keep-input-group`
 - Tự xác nhận không hỏi lại: `./uninstall.sh -y`
 
 ### Gỡ gói thủ công theo từng distro (chỉ gỡ package)

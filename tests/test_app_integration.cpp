@@ -7,6 +7,7 @@
  */
 
 #include "../src/config/config.hpp"
+#include "../src/daemon/diagnostics_colors.hpp"
 #include "../src/engine/bamboo_utils.hpp"
 #include "../src/engine/charset_encoder.hpp"
 #include "../src/engine/rules_parser.hpp"
@@ -27,6 +28,7 @@
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QTableWidget>
+#include <QTextBlock>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -310,6 +312,32 @@ void testQtWidgetsMultiLineEditorAndSettingsWindow(const std::string& tmpDir) {
     EXPECT_BOOL_EQ(migratedMc != nullptr && migratedMc->mode == AppMode::GameMode &&
                        migratedMc->delayUs == 2000,
                    true);
+
+    // Verify diagnostics color classification, ANSI rendering, and GUI block highlighting
+    EXPECT_BOOL_EQ(vnsnowkey::classifyDiagnosticLine("=== CHẨN ĐOÁN ===") == vnsnowkey::DiagSeverity::Header, true);
+    EXPECT_BOOL_EQ(vnsnowkey::classifyDiagnosticLine("    - Tồn tại: CÓ") == vnsnowkey::DiagSeverity::Ok, true);
+    EXPECT_BOOL_EQ(vnsnowkey::classifyDiagnosticLine("    - Cách ly /dev/uinput: CHÚ Ý (uaccess)") == vnsnowkey::DiagSeverity::Warning, true);
+    EXPECT_BOOL_EQ(vnsnowkey::classifyDiagnosticLine("    - Tổng số node hệ thống: 30 (user thường đọc được: 0)") == vnsnowkey::DiagSeverity::Ok, true);
+    EXPECT_BOOL_EQ(vnsnowkey::classifyDiagnosticLine("    - Tổng số node hệ thống: 30 (user thường đọc được: 5)") == vnsnowkey::DiagSeverity::Error, true);
+    const std::string ansiDiag = vnsnowkey::formatDiagnosticsWithAnsi("=== H ===\n    - Tồn tại: CÓ\n", true);
+    EXPECT_BOOL_EQ(ansiDiag.find("\033[1;36m") != std::string::npos &&
+                       ansiDiag.find("\033[1;32m") != std::string::npos &&
+                       ansiDiag.find("[TỔNG KẾT]") != std::string::npos,
+                   true);
+    if (navSidebar) {
+        navSidebar->setCurrentRow(5);
+        QApplication::processEvents();
+        QPlainTextEdit* diagEdit = nullptr;
+        for (QPlainTextEdit* ed : win.findChildren<QPlainTextEdit*>()) {
+            if (ed->isReadOnly() && !ed->toPlainText().isEmpty()) {
+                diagEdit = ed;
+                break;
+            }
+        }
+        EXPECT_BOOL_EQ(diagEdit != nullptr && diagEdit->document() != nullptr &&
+                           diagEdit->document()->firstBlock().begin().fragment().charFormat().fontWeight() >= QFont::Bold,
+                       true);
+    }
 
     // Explicit legacy config migrating to v4 sets browser autocomplete_fix = true (KEY_DELETE atomic workaround)
     // and default_delay_us = 0 -> 1200.

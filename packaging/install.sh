@@ -244,18 +244,45 @@ if [ "${DO_SETUP}" -eq 0 ]; then
     exit 0
 fi
 
-echo "==> Configuring uinput, input group, and user services..."
+echo "==> Configuring uinput, privilege-separated vnsnowkey.service, and user services..."
 
 if [ -e /proc/modules ] && command -v modprobe >/dev/null 2>&1; then
     run_root modprobe uinput || true
 fi
 
+if command -v systemd-sysusers >/dev/null 2>&1 && [ -f /usr/lib/sysusers.d/vnsnowkey.conf ]; then
+    run_root systemd-sysusers /usr/lib/sysusers.d/vnsnowkey.conf || true
+fi
+if [ "${DRY_RUN}" -eq 0 ] && ! getent passwd vnsnowkey >/dev/null 2>&1; then
+    if command -v adduser >/dev/null 2>&1; then
+        run_root adduser --system --group --no-create-home --home /nonexistent --quiet vnsnowkey || true
+    elif command -v useradd >/dev/null 2>&1; then
+        run_root useradd -r -s /usr/sbin/nologin -d /nonexistent -U vnsnowkey || true
+    fi
+fi
+if [ "${DRY_RUN}" -eq 0 ] && getent group input >/dev/null 2>&1 && id vnsnowkey >/dev/null 2>&1; then
+    run_root usermod -aG input vnsnowkey || true
+fi
+
+run_root rm -f /etc/udev/rules.d/70-vnsnowkey-uinput.rules /usr/local/lib/udev/rules.d/70-vnsnowkey-uinput.rules /etc/udev/rules.d/99-vnsnowkey-uinput.rules /usr/lib/udev/rules.d/99-vnsnowkey-uinput.rules /etc/udev/rules.d/99-vnsnowkey.rules /usr/lib/udev/rules.d/99-vnsnowkey.rules
+
 if command -v udevadm >/dev/null 2>&1; then
     run_root udevadm control --reload-rules || true
     run_root udevadm settle --timeout=3 >/dev/null 2>&1 || true
+    if [ "${DRY_RUN}" -eq 1 ]; then
+        echo "[dry-run] root: setfacl -b /dev/input/event* /dev/uinput"
+    elif command -v setfacl >/dev/null 2>&1; then
+        run_root sh -c 'setfacl -b /dev/input/event* /dev/uinput >/dev/null 2>&1 || true'
+    fi
     run_root udevadm trigger --subsystem-match=misc --action=change || true
     run_root udevadm trigger --subsystem-match=input --action=change || true
     run_root udevadm settle --timeout=3 >/dev/null 2>&1 || true
+fi
+
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    run_root systemctl daemon-reload || true
+    run_root systemctl enable --now vnsnowkey.service || true
+    run_root systemctl try-restart vnsnowkey.service || true
 fi
 
 TARGET_USER="${SUDO_USER:-${USER:-}}"
@@ -303,12 +330,6 @@ enable_gnome_extension() {
 }
 
 NEED_RELOGIN=0
-if [ -n "${TARGET_USER}" ] && [ "${TARGET_USER}" != "root" ] && id "${TARGET_USER}" >/dev/null 2>&1; then
-    if ! id -nG "${TARGET_USER}" | tr ' ' '\n' | grep -qx "input"; then
-        run_root usermod -aG input "${TARGET_USER}"
-        NEED_RELOGIN=1
-    fi
-fi
 
 if command -v systemctl >/dev/null 2>&1 && run_as_target_user systemctl --user show-environment >/dev/null 2>&1; then
     run_as_target_user systemctl --user daemon-reload || true
@@ -359,8 +380,8 @@ fi
 echo ""
 echo "==> VNSnowKey installation complete!"
 if [ "${NEED_RELOGIN}" -eq 1 ]; then
-    echo "  [!] Please log out and log back in once so 'input' group permissions"
-    echo "      and newly installed GNOME Shell tray/focus extensions take effect."
+    echo "  [!] Please log out and log back in once so newly installed GNOME Shell"
+    echo "      tray/focus extensions take effect."
 fi
 if [ -n "${TARGET_USER}" ] && [ "$(id -u)" -eq 0 ] && [ "${TARGET_USER}" != "root" ] && { [ -z "${TARGET_UID}" ] || [ ! -S "/run/user/${TARGET_UID}/bus" ]; }; then
     echo "  [i] Run as '${TARGET_USER}' to start services:"

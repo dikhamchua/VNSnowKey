@@ -9,6 +9,7 @@
 #include "bamboo_utils.hpp"
 #include "rules_parser.hpp"
 #include <algorithm>
+#include <unordered_set>
 
 namespace vnsnowkey::bamboo {
 
@@ -22,6 +23,30 @@ uint32_t computeEngineFlags(const SessionOptions& opts) {
     if (!opts.modernToneStyle) flags |= EstdToneStyle;
     if (opts.spellCheckEnabled) flags |= EautoCorrectEnabled;
     return flags;
+}
+
+std::u32string extractRawKeysWithMarkRaw(const TransList& comp) {
+    std::unordered_set<const Transformation*> rawMarkedTargets;
+    for (const auto& t : comp) {
+        if (t && t->target &&
+            t->rule.effectType == EffectType::MarkTransformation &&
+            t->rule.effect == static_cast<uint8_t>(Mark::Raw)) {
+            rawMarkedTargets.insert(t->target.get());
+        }
+    }
+    std::u32string out;
+    out.reserve(comp.size() + rawMarkedTargets.size());
+    for (const auto& t : comp) {
+        if (!t || t->rule.key == 0) {
+            continue;
+        }
+        out.push_back(t->isUpperCase ? toUpperChar(t->rule.key) : t->rule.key);
+        if (t->rule.effectType == EffectType::Appending &&
+            rawMarkedTargets.count(t.get()) > 0) {
+            out.push_back(t->rule.key);
+        }
+    }
+    return out;
 }
 
 // Check if two characters form an initial consonant shorthand pair:
@@ -564,6 +589,65 @@ KeyActionDiff SessionProcessor::processPrintableKey(char32_t ch) {
         return diff;
     }
 
+    // When cursor sits inside an existing Vietnamese word (after KEY_LEFT / KEY_RIGHT),
+    // try applying tone/mark/shape rules (s/f/r/x/j/z/w/a/e/o/d) to the whole word first
+    // so e.g. "to|án" + 'f' turns into "to|àn" instead of corrupting into "tòán".
+    if (cursorInWord_ > 0 && cursorInWord_ < displayedWord_.size() &&
+        !hasPostClickBoundary_ && !wordLockedRaw_ &&
+        engine_.canProcessKey(toLowerChar(ch))) {
+        std::u32string oldDisplayed = displayedWord_;
+        rawKeys_.push_back(ch);
+        keyForcedEnglish_.push_back(0);
+        bool wholeRestored = false;
+        bool wholeSuppressed = false;
+        bool wholeValid = false;
+        std::u32string newWholeDisplayed =
+            evaluateBufferWithFeatures(false, &wholeRestored, &wholeSuppressed, &wholeValid);
+        if (!wholeRestored && !wholeSuppressed && wholeValid &&
+            !newWholeDisplayed.empty() &&
+            newWholeDisplayed.size() <= oldDisplayed.size() &&
+            newWholeDisplayed != oldDisplayed &&
+            newWholeDisplayed != (oldDisplayed + ch)) {
+            auto encodedLen = [this](std::u32string_view str) -> int {
+                if (options_.outputCharset.empty() || options_.outputCharset == CHARSET_UNICODE) {
+                    return static_cast<int>(str.size());
+                }
+                return static_cast<int>(
+                    utf8ToU32(encodeCharset(options_.outputCharset, u32ToUtf8(str))).size());
+            };
+            const size_t suffixLen = oldDisplayed.size() - cursorInWord_;
+            const size_t newCursor =
+                (newWholeDisplayed.size() > suffixLen) ? (newWholeDisplayed.size() - suffixLen) : 0;
+
+            const int oldEncTotal = encodedLen(oldDisplayed);
+            const int oldEncCur = encodedLen(std::u32string_view(oldDisplayed).substr(0, cursorInWord_));
+            const int newEncTotal = encodedLen(newWholeDisplayed);
+            const int newEncCur = encodedLen(std::u32string_view(newWholeDisplayed).substr(0, newCursor));
+
+            engine_.reset();
+            for (size_t i = 0; i < rawKeys_.size(); ++i) {
+                const Mode km = (i < keyForcedEnglish_.size() && keyForcedEnglish_[i])
+                                    ? EnglishMode
+                                    : VietnameseMode;
+                engine_.processKey(rawKeys_[i], km);
+            }
+            displayedWord_ = newWholeDisplayed;
+            cursorInWord_ = newCursor;
+
+            KeyActionDiff diff = computeDiff(oldDisplayed, newWholeDisplayed, options_.outputCharset);
+            diff.moveRightBeforeBackspaces = std::max(0, oldEncTotal - oldEncCur);
+            diff.moveLeftAfterEmit = std::max(0, newEncTotal - newEncCur);
+            diff.wasTransformed = true;
+            ++stats_.vietnameseTransforms;
+            if (diff.backspaces > 0) {
+                ++stats_.backtracksCount;
+            }
+            return diff;
+        }
+        rawKeys_.pop_back();
+        keyForcedEnglish_.pop_back();
+    }
+
     // If cursor is currently left of the end of the active word, split the right suffix off
     // into rightTokens_ before processing the new character at the cursor position.
     if (cursorInWord_ < displayedWord_.size()) {
@@ -910,7 +994,7 @@ KeyActionDiff SessionProcessor::processBackspace() {
         }
     } else {
         engine_.removeLastChar(true);
-        std::u32string newEngineRaw = engine_.getProcessedU32(EnglishMode);
+        std::u32string newEngineRaw = extractRawKeysWithMarkRaw(engine_.getComposition());
         rawKeys_ = newEngineRaw;
         if (keyForcedEnglish_.size() > rawKeys_.size()) {
             keyForcedEnglish_.resize(rawKeys_.size(), 0);

@@ -48,7 +48,7 @@ QIcon loadAppWindowIcon() {
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("vnsnowkey-gui"));
-    QApplication::setApplicationVersion(QStringLiteral("2.0.4"));
+    QApplication::setApplicationVersion(QStringLiteral("3.0.0"));
     QApplication::setOrganizationName(QStringLiteral("VNSnowKey"));
     QApplication::setDesktopFileName(QStringLiteral("org.vnsnowkey.App"));
     QApplication::setWindowIcon(loadAppWindowIcon());

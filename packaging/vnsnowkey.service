@@ -1,0 +1,48 @@
+[Unit]
+Description=VNSnowKey Privileged Input & Engine System Service
+Documentation=https://github.com/hotantruyen/VNSnowKey
+DefaultDependencies=no
+After=systemd-modules-load.service systemd-udev-settle.service systemd-sysusers.service local-fs.target
+Before=display-manager.service graphical.target
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/vnsnowkey-sysd
+User=vnsnowkey
+Group=vnsnowkey
+SupplementaryGroups=input
+RuntimeDirectory=vnsnowkey
+RuntimeDirectoryMode=0755
+Restart=on-failure
+RestartSec=1
+TimeoutStopSec=3
+KillSignal=SIGTERM
+OOMScoreAdjust=-500
+
+# Systemd Security Hardening: zero access to user homes, network, capabilities, or non-input devices
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=no
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+# Grant ONLY CAP_SYS_PTRACE so vnsnowkey-sysd can verify connecting vnsnowkeyd's /proc/<pid>/exe
+# across UIDs while blocking ptrace/debug syscalls directly via SystemCallFilter.
+SystemCallArchitectures=native
+CapabilityBoundingSet=CAP_SYS_PTRACE
+AmbientCapabilities=CAP_SYS_PTRACE
+SystemCallFilter=~@debug
+DevicePolicy=closed
+DeviceAllow=char-input rw
+DeviceAllow=/dev/uinput rw
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -107,50 +107,54 @@ DaemonServer::DaemonServer(const std::string& configPath, bool noGrab, QObject* 
     processor_.setOptions(config_.toSessionOptions());
     processor_.macroTable().setMacros(config_.macros);
 
-    capture_.setOnLanguageToggled([this](bool newVie, const std::string& appClassSnapshot) {
-        QMetaObject::invokeMethod(this, [this, newVie, appClassSnapshot]() {
-            effectiveVietnameseEnabled_ = newVie;
-            const std::string activeFocusApp = focusTracker_.currentFocus().appClass;
-            std::string targetApp = appClassSnapshot;
-            if (!appClassSnapshot.empty() &&
-                appClassSnapshot == lastFocusEffectiveApp_ &&
-                !lastFocusRawApp_.empty()) {
-                targetApp = lastFocusRawApp_;
-            }
-            const std::string effectiveApp = !targetApp.empty() ? targetApp : activeFocusApp;
-            const bool hasFocusedApp = !effectiveApp.empty();
-            focusTracker_.recordAppLanguageStateForApp(targetApp, newVie, config_.rememberPerAppLang);
-            if (!config_.rememberPerAppLang || !hasFocusedApp) {
-                config_.vietnameseEnabled = newVie;
-                config_.saveToFile(configPath_);
-            }
-            emitStateChangedSignal();
-            if (config_.osdEnabled) {
-                QString msg = newVie
-                    ? QString::fromUtf8("Tiếng Việt (VI) — %1").arg(QString::fromStdString(config_.inputMethod))
-                    : QString::fromUtf8("Tiếng Anh (EN)");
-                showOsdNotification(msg);
-            }
+    connect(&sysdReconnectTimer_, &QTimer::timeout, this, &DaemonServer::onSysdReconnectTimer);
+
+    auto invokeToggle = [this](bool newVie, uint64_t epoch, const std::string& appClassSnapshot) {
+        QMetaObject::invokeMethod(this, [this, newVie, epoch, appClassSnapshot]() {
+            handleIoLanguageToggled(newVie, epoch, appClassSnapshot);
         }, Qt::QueuedConnection);
+    };
+
+    capture_.setOnLanguageToggled([this, invokeToggle](bool newVie, const std::string& appClassSnapshot) {
+        invokeToggle(newVie, capture_.langToggleEpoch(), appClassSnapshot);
     });
+    sysdClient_.setOnLanguageToggled(invokeToggle);
 
     connect(&xkbWatchdogTimer_, &QTimer::timeout, this, &DaemonServer::onXkbWatchdogTimer);
 
-    capture_.setOnPanicTriggered([this]() {
+    auto invokePanic = [this]() {
         QMetaObject::invokeMethod(this, [this]() {
-            SetSafeMode(true);
-            showOsdNotification(QString::fromUtf8("VNSnowKey: Đã bật Chế độ An toàn (Nhả bàn phím)"));
+            handleIoPanicTriggered();
         }, Qt::QueuedConnection);
-    });
+    };
+    capture_.setOnPanicTriggered(invokePanic);
+    sysdClient_.setOnPanicTriggered(invokePanic);
 
     focusTracker_.setOnFocusChanged([this](const WindowFocusInfo& info, bool newVieState, bool langChanged) {
         std::string effectiveApp = resolveEffectiveFocusAppClass(config_, info);
         lastFocusRawApp_ = info.appClass;
         lastFocusEffectiveApp_ = effectiveApp;
-        capture_.notifyFocusChanged(effectiveApp, info.isPasswordDialog);
-        if (langChanged && !config_.safeMode) {
-            if (capture_.setVietnameseEnabledFromFocus(newVieState, lastFocusCheckEpoch_)) {
-                effectiveVietnameseEnabled_ = newVieState;
+        cachedFocusAppClass_ = effectiveApp;
+        cachedFocusIsPassword_ = info.isPasswordDialog;
+        if (useSysd_) {
+            if (sysdClient_.isConnected()) {
+                sysdClient_.notifyFocusChanged(effectiveApp, info.isPasswordDialog);
+                if (langChanged && !config_.safeMode) {
+                    bool applied = false;
+                    uint64_t newEpoch = lastFocusCheckEpoch_;
+                    bool curVie = effectiveVietnameseEnabled_;
+                    if (sysdClient_.setVietnameseFromFocus(newVieState, lastFocusCheckEpoch_, &applied, &newEpoch, &curVie) && applied) {
+                        effectiveVietnameseEnabled_ = newVieState;
+                        lastFocusCheckEpoch_ = newEpoch;
+                    }
+                }
+            }
+        } else {
+            capture_.notifyFocusChanged(effectiveApp, info.isPasswordDialog);
+            if (langChanged && !config_.safeMode) {
+                if (capture_.setVietnameseEnabledFromFocus(newVieState, lastFocusCheckEpoch_)) {
+                    effectiveVietnameseEnabled_ = newVieState;
+                }
             }
         }
         updateGameModeForFocus(effectiveApp, info.isPasswordDialog);
@@ -177,15 +181,36 @@ DaemonServer::DaemonServer(const std::string& configPath, bool noGrab, QObject* 
     });
 
     gameModeMonitor_.setOnStateChanged([this](bool chatActive, GameSignalSource source) {
-        capture_.setGameChatActive(chatActive, source != GameSignalSource::None);
+        bool sigCtrl = (source != GameSignalSource::None);
+        cachedGameChatActive_ = chatActive;
+        cachedGameSignalControlled_ = sigCtrl;
+        if (useSysd_) {
+            if (sysdClient_.isConnected()) {
+                sysdClient_.setGameChatActive(chatActive, sigCtrl);
+            }
+        } else {
+            capture_.setGameChatActive(chatActive, sigCtrl);
+        }
     });
 
-    capture_.setOnGameChatKey([this](bool isExitKey) {
+    auto onGameKey = [this](bool isExitKey) {
         gameModeMonitor_.notifyChatKeystroke(isExitKey);
-    });
+    };
+    capture_.setOnGameChatKey(onGameKey);
+    sysdClient_.setOnGameChatKey(onGameKey);
 
-    capture_.setOnKeyboardHotplug([this]() {
+    auto onHotplug = [this]() {
         QMetaObject::invokeMethod(this, "onKeyboardHotplug", Qt::QueuedConnection);
+    };
+    capture_.setOnKeyboardHotplug(onHotplug);
+    sysdClient_.setOnKeyboardHotplug(onHotplug);
+
+    sysdClient_.setOnDisconnected([this]() {
+        QMetaObject::invokeMethod(this, [this]() {
+            if (useSysd_ && !sysdReconnectTimer_.isActive()) {
+                sysdReconnectTimer_.start(1000);
+            }
+        }, Qt::QueuedConnection);
     });
 }
 
@@ -221,6 +246,19 @@ DaemonServer::~DaemonServer() {
 
 bool DaemonServer::start(std::string* errorMsg) {
     const bool isTest = xwayland_env::isIsolatedTestEnv();
+    const char* testInFdStr = std::getenv("VNSNOWKEY_TEST_IN_FD");
+    const char* testOutFdStr = std::getenv("VNSNOWKEY_TEST_OUT_FD");
+    const char* envDevs = std::getenv("VNSNOWKEY_ONLY_DEVICES");
+    const char* directIoEnv = std::getenv("VNSNOWKEY_DIRECT_IO");
+
+    forceDirectIo_ = (testInFdStr != nullptr) ||
+                     (testOutFdStr != nullptr) ||
+                     (envDevs != nullptr) ||
+                     (directIoEnv != nullptr && std::string(directIoEnv) == "1") ||
+                     noGrab_;
+    if (envDevs) {
+        explicitDevicesPacked_ = envDevs;
+    }
 
     // 1. Install XKB overlay (~/.config/xkb/symbols/us & types/level5)
     std::string xkbErr;
@@ -243,17 +281,32 @@ bool DaemonServer::start(std::string* errorMsg) {
         emitter_.xkbOverlay().installOverlayFiles("", &xkbErr);
     }
 
-    // 2. Initialize virtual keyboard (or attach custom test output fd)
+    // 2. Select Privilege-Separated System I/O Daemon (vnsnowkey-sysd) or Direct Test/Fallback Mode
+    useSysd_ = false;
+    if (!forceDirectIo_) {
+        if (tryConnectAndConfigureSysd()) {
+            useSysd_ = true;
+        } else if (std::filesystem::exists(resolveSysdSocketPath()) ||
+                   std::filesystem::exists("/usr/bin/vnsnowkey-sysd") ||
+                   std::filesystem::exists("/usr/local/bin/vnsnowkey-sysd") ||
+                   ::access("/dev/uinput", W_OK) != 0) {
+            useSysd_ = true;
+            sysdReconnectTimer_.start(1000);
+        }
+    }
+
     std::string uinputErr;
-    if (const char* testOutFdStr = std::getenv("VNSNOWKEY_TEST_OUT_FD")) {
-        try {
-            int testOutFd = std::stoi(testOutFdStr);
-            emitter_.initializeWithFd(testOutFd);
-        } catch (...) {}
-    } else {
-        if (!emitter_.initialize(&uinputErr)) {
-            if (errorMsg) *errorMsg = uinputErr;
-            // Continue running D-Bus service even if uinput fails so GUI/CLI doctor can report exact diagnostics!
+    if (!useSysd_) {
+        if (testOutFdStr) {
+            try {
+                int testOutFd = std::stoi(testOutFdStr);
+                emitter_.initializeWithFd(testOutFd);
+            } catch (...) {}
+        } else {
+            if (!emitter_.initialize(&uinputErr)) {
+                if (errorMsg) *errorMsg = uinputErr;
+                // Continue running D-Bus service even if uinput fails so GUI/CLI doctor can report exact diagnostics!
+            }
         }
     }
 
@@ -290,7 +343,13 @@ bool DaemonServer::start(std::string* errorMsg) {
     if (!isTest) {
         verifyAndEnsureXkbOverlay(overlayUpdatedOnStart_ || !wayland, false);
         if (!wayland) {
-            capture_.setExternalCapsLockHint(XkbOverlay::queryX11CapsLockState());
+            auto hint = XkbOverlay::queryX11CapsLockState();
+            cachedCapsHint_ = hint;
+            if (useSysd_) {
+                if (sysdClient_.isConnected()) sysdClient_.setExternalCapsLockHint(hint);
+            } else {
+                capture_.setExternalCapsLockHint(hint);
+            }
             // Guard against late desktop startup daemons (gsd-keyboard / kded) overwriting X11 keymap right after login.
             QTimer::singleShot(1500, this, [this]() { verifyAndEnsureXkbOverlay(true, false); });
             QTimer::singleShot(4500, this, [this]() { verifyAndEnsureXkbOverlay(true, true); });
@@ -318,21 +377,23 @@ bool DaemonServer::start(std::string* errorMsg) {
         xkbWatchdogTimer_.start(10000);
     }
 
-    // 6. Start evdev capture thread
+    // 6. Start evdev capture (local direct mode only; privilege-separated mode already started in step 2)
     focusTracker_.setDefaultLanguageState(config_.vietnameseEnabled);
-    capture_.updateConfig(config_);
-    if (!noGrab_ && emitter_.isInitialized()) {
-        std::vector<std::string> explicitDevs;
-        if (const char* testInFdStr = std::getenv("VNSNOWKEY_TEST_IN_FD")) {
-            explicitDevs.push_back("fd:" + std::string(testInFdStr));
-        } else if (const char* envDevs = std::getenv("VNSNOWKEY_ONLY_DEVICES")) {
-            std::stringstream ss(envDevs);
-            std::string item;
-            while (std::getline(ss, item, ':')) {
-                if (!item.empty()) explicitDevs.push_back(item);
+    if (!useSysd_) {
+        capture_.updateConfig(config_);
+        if (!noGrab_ && emitter_.isInitialized()) {
+            std::vector<std::string> explicitDevs;
+            if (testInFdStr) {
+                explicitDevs.push_back("fd:" + std::string(testInFdStr));
+            } else if (envDevs) {
+                std::stringstream ss(envDevs);
+                std::string item;
+                while (std::getline(ss, item, ':')) {
+                    if (!item.empty()) explicitDevs.push_back(item);
+                }
             }
+            capture_.start(explicitDevs);
         }
-        capture_.start(explicitDevs);
     }
 
     emitStateChangedSignal();
@@ -340,6 +401,7 @@ bool DaemonServer::start(std::string* errorMsg) {
 }
 
 void DaemonServer::stop() {
+    sysdReconnectTimer_.stop();
     xkbWatchdogTimer_.stop();
     if (sysSleepConnected_) {
         QDBusConnection::systemBus().disconnect(
@@ -363,10 +425,124 @@ void DaemonServer::stop() {
         SLOT(onKWinTextInputChanged()));
     gameModeMonitor_.stop();
     focusTracker_.stopDesktopFocusMonitor();
+    sysdClient_.disconnect();
     capture_.stop();
     emitter_.shutdown();
     bus.unregisterObject("/org/vnsnowkey/Daemon");
     bus.unregisterService("org.vnsnowkey.Daemon");
+}
+
+void DaemonServer::handleIoLanguageToggled(bool newVie, uint64_t epoch, const std::string& appClassSnapshot) {
+    effectiveVietnameseEnabled_ = newVie;
+    lastFocusCheckEpoch_ = std::max(lastFocusCheckEpoch_, epoch);
+    const std::string activeFocusApp = focusTracker_.currentFocus().appClass;
+    std::string targetApp = appClassSnapshot;
+    if (!appClassSnapshot.empty() &&
+        appClassSnapshot == lastFocusEffectiveApp_ &&
+        !lastFocusRawApp_.empty()) {
+        targetApp = lastFocusRawApp_;
+    }
+    const std::string effectiveApp = !targetApp.empty() ? targetApp : activeFocusApp;
+    const bool hasFocusedApp = !effectiveApp.empty();
+    focusTracker_.recordAppLanguageStateForApp(targetApp, newVie, config_.rememberPerAppLang);
+    if (!config_.rememberPerAppLang || !hasFocusedApp) {
+        config_.vietnameseEnabled = newVie;
+        config_.saveToFile(configPath_);
+    }
+    emitStateChangedSignal();
+    if (config_.osdEnabled) {
+        QString msg = newVie
+            ? QString::fromUtf8("Tiếng Việt (VI) — %1").arg(QString::fromStdString(config_.inputMethod))
+            : QString::fromUtf8("Tiếng Anh (EN)");
+        showOsdNotification(msg);
+    }
+}
+
+void DaemonServer::handleIoPanicTriggered() {
+    SetSafeMode(true);
+    showOsdNotification(QString::fromUtf8("VNSnowKey: Đã bật Chế độ An toàn (Nhả bàn phím)"));
+}
+
+bool DaemonServer::tryConnectAndConfigureSysd() {
+    if (!sysdClient_.connectToDaemon()) {
+        return false;
+    }
+    if (!sysdClient_.configure(noGrab_, explicitDevicesPacked_, config_, effectiveVietnameseEnabled_)) {
+        sysdClient_.disconnect();
+        return false;
+    }
+    sysdReconnectTimer_.stop();
+    pushStateToIoAfterReconnect();
+    emitStateChangedSignal();
+    return true;
+}
+
+void DaemonServer::onSysdReconnectTimer() {
+    if (!useSysd_ || sysdClient_.isConnected()) {
+        sysdReconnectTimer_.stop();
+        return;
+    }
+    tryConnectAndConfigureSysd();
+}
+
+void DaemonServer::pushConfigToIo(bool effectiveVie) {
+    if (useSysd_) {
+        if (sysdClient_.isConnected()) {
+            sysdClient_.configure(noGrab_, explicitDevicesPacked_, config_, effectiveVie);
+        }
+    } else {
+        Config effCfg = config_;
+        effCfg.vietnameseEnabled = effectiveVie;
+        capture_.updateConfig(effCfg);
+    }
+}
+
+void DaemonServer::pushStateToIoAfterReconnect() {
+    if (!sysdClient_.isConnected()) return;
+    if (!cachedFocusAppClass_.empty() || cachedFocusIsPassword_) {
+        sysdClient_.notifyFocusChanged(cachedFocusAppClass_, cachedFocusIsPassword_);
+    }
+    sysdClient_.setInputContext(cachedInputHasContext_, cachedInputHasSelection_, cachedInputHasAfterCursor_, cachedInputIsUrlBar_);
+    sysdClient_.setGameChatActive(cachedGameChatActive_, cachedGameSignalControlled_);
+    sysdClient_.setXkbFallbackMethod(cachedXkbFallbackMethod_);
+    if (cachedCapsHint_.has_value()) {
+        sysdClient_.setExternalCapsLockHint(cachedCapsHint_);
+    }
+}
+
+SysdStatusSnapshot DaemonServer::fetchIoStatusSnapshot() const {
+    if (useSysd_) {
+        SysdStatusSnapshot snap;
+        if (sysdClient_.isConnected() && sysdClient_.queryStatus(snap)) {
+            return snap;
+        }
+        snap.safeMode = config_.safeMode;
+        snap.vietnameseEnabled = effectiveVietnameseEnabled_;
+        snap.xkbFallbackMethod = cachedXkbFallbackMethod_;
+        snap.gameChatActive = cachedGameChatActive_;
+        return snap;
+    }
+    SysdStatusSnapshot snap;
+    snap.uinputInitialized = emitter_.isInitialized();
+    snap.captureRunning = capture_.isRunning();
+    snap.safeMode = capture_.isInSafeMode();
+    snap.vietnameseEnabled = capture_.vietnameseEnabled();
+    snap.gameChatActive = capture_.isGameChatActive();
+    snap.xkbFallbackMethod = capture_.xkbFallbackMethod();
+    snap.langToggleEpoch = capture_.langToggleEpoch();
+    snap.stuckModRecoveries = capture_.stuckModRecoveries();
+    snap.synDropRecoveries = capture_.synDropRecoveries();
+    snap.stats = processor_.stats();
+    for (const auto& d : capture_.getMonitoredDevices()) {
+        SysdDeviceSummary s;
+        s.path = d.path;
+        s.name = d.name;
+        s.isKeyboard = d.isKeyboard;
+        s.isMouse = d.isMouse;
+        s.isGrabbed = d.isGrabbed;
+        snap.devices.push_back(std::move(s));
+    }
+    return snap;
 }
 
 bool DaemonServer::Toggle() {
@@ -378,12 +554,25 @@ bool DaemonServer::SetVietnamese(bool enabled) {
     bool needSave = false;
     if (enabled && config_.safeMode) {
         config_.safeMode = false;
-        capture_.exitSafeMode();
+        if (useSysd_) {
+            if (sysdClient_.isConnected()) sysdClient_.setSafeMode(false);
+        } else {
+            capture_.exitSafeMode();
+        }
         needSave = true;
     }
     const bool hasFocusedApp = !focusTracker_.currentFocus().appClass.empty();
     focusTracker_.recordAppLanguageState(enabled, config_.rememberPerAppLang);
-    capture_.setVietnameseEnabled(enabled);
+    if (useSysd_) {
+        if (sysdClient_.isConnected()) {
+            uint64_t ep = 0;
+            if (sysdClient_.setVietnamese(enabled, &ep)) {
+                lastFocusCheckEpoch_ = std::max(lastFocusCheckEpoch_, ep);
+            }
+        }
+    } else {
+        capture_.setVietnameseEnabled(enabled);
+    }
     if (!config_.rememberPerAppLang || !hasFocusedApp) {
         config_.vietnameseEnabled = enabled;
         needSave = true;
@@ -404,14 +593,18 @@ bool DaemonServer::SetVietnamese(bool enabled) {
 
 bool DaemonServer::SetSafeMode(bool safe) {
     config_.safeMode = safe;
-    if (safe) {
-        capture_.enterSafeMode();
+    if (useSysd_) {
+        if (sysdClient_.isConnected()) {
+            sysdClient_.setSafeMode(safe);
+        }
     } else {
-        capture_.exitSafeMode();
+        if (safe) {
+            capture_.enterSafeMode();
+        } else {
+            capture_.exitSafeMode();
+        }
     }
-    Config effCfg = config_;
-    effCfg.vietnameseEnabled = effectiveVietnameseEnabled_;
-    capture_.updateConfig(effCfg);
+    pushConfigToIo(effectiveVietnameseEnabled_);
     config_.saveToFile(configPath_);
     emitStateChangedSignal();
     return config_.safeMode;
@@ -453,9 +646,9 @@ bool DaemonServer::ConvertClipboard(const QString& fromCharset, const QString& t
 }
 
 QString DaemonServer::GetStatus() {
-    const auto& st = processor_.stats();
+    const SysdStatusSnapshot snap = fetchIoStatusSnapshot();
     WindowFocusInfo focus = focusTracker_.currentFocus();
-    bool isSafe = config_.safeMode || capture_.isInSafeMode();
+    bool isSafe = config_.safeMode || snap.safeMode;
     bool isVi = effectiveVietnameseEnabled_ && !isSafe;
     return QStringLiteral(
                "mode=%1\n"
@@ -475,10 +668,10 @@ QString DaemonServer::GetStatus() {
              isSafe ? QStringLiteral("true") : QStringLiteral("false"),
              QString::fromStdString(focus.appClass),
              gameModeMonitor_.isGameModeActive() ? QStringLiteral("true") : QStringLiteral("false"),
-             capture_.isGameChatActive() ? QStringLiteral("true") : QStringLiteral("false"),
+             snap.gameChatActive ? QStringLiteral("true") : QStringLiteral("false"),
              QString::fromUtf8(gameSignalSourceToString(gameModeMonitor_.currentSource())),
-             QString::number(st.vietnameseTransforms),
-             QString::number(st.totalKeysProcessed),
+             QString::number(snap.stats.vietnameseTransforms),
+             QString::number(snap.stats.totalKeysProcessed),
              gnomePanelTrayActive_ ? QStringLiteral("true") : QStringLiteral("false"));
 }
 
@@ -487,7 +680,7 @@ bool DaemonServer::ReloadConfig() {
     config_ = Config::loadFromFile(configPath_, &ok);
     effectiveVietnameseEnabled_ = config_.vietnameseEnabled;
     focusTracker_.setDefaultLanguageState(config_.vietnameseEnabled);
-    capture_.updateConfig(config_);
+    pushConfigToIo(effectiveVietnameseEnabled_);
     verifyAndEnsureXkbOverlay(false, false);
     WindowFocusInfo focus = focusTracker_.currentFocus();
     updateGameModeForFocus(focus.appClass, focus.isPasswordDialog);
@@ -497,9 +690,7 @@ bool DaemonServer::ReloadConfig() {
 
 bool DaemonServer::SetInputMethod(const QString& imName) {
     config_.inputMethod = imName.toStdString();
-    Config effCfg = config_;
-    effCfg.vietnameseEnabled = effectiveVietnameseEnabled_;
-    capture_.updateConfig(effCfg);
+    pushConfigToIo(effectiveVietnameseEnabled_);
     config_.saveToFile(configPath_);
     emitStateChangedSignal();
     if (config_.osdEnabled) {
@@ -510,9 +701,7 @@ bool DaemonServer::SetInputMethod(const QString& imName) {
 
 bool DaemonServer::SetOutputCharset(const QString& charsetName) {
     config_.outputCharset = charsetName.toStdString();
-    Config effCfg = config_;
-    effCfg.vietnameseEnabled = effectiveVietnameseEnabled_;
-    capture_.updateConfig(effCfg);
+    pushConfigToIo(effectiveVietnameseEnabled_);
     config_.saveToFile(configPath_);
     emitStateChangedSignal();
     if (config_.osdEnabled) {
@@ -538,7 +727,13 @@ void DaemonServer::onKeyboardHotplug() {
         return;
     }
     if (!XkbOverlay::isWaylandSession()) {
-        capture_.setExternalCapsLockHint(XkbOverlay::queryX11CapsLockState());
+        auto hint = XkbOverlay::queryX11CapsLockState();
+        cachedCapsHint_ = hint;
+        if (useSysd_) {
+            if (sysdClient_.isConnected()) sysdClient_.setExternalCapsLockHint(hint);
+        } else {
+            capture_.setExternalCapsLockHint(hint);
+        }
     }
     // Re-check after Xorg / XWayland / compositor settles on newly plugged keyboard (~250ms)
     QTimer::singleShot(250, this, [this]() { runXkbWatchdogCheck(true); });
@@ -559,9 +754,19 @@ void DaemonServer::onPrepareForSleep(bool goingToSleep) {
         return;
     }
     // Recover hardware modifier state, CapsLock LED sync, and XKB overlay immediately after resume
-    capture_.resyncAllModifiersFromKernel();
+    if (useSysd_) {
+        if (sysdClient_.isConnected()) sysdClient_.resyncAllModifiersFromKernel();
+    } else {
+        capture_.resyncAllModifiersFromKernel();
+    }
     if (!XkbOverlay::isWaylandSession()) {
-        capture_.setExternalCapsLockHint(XkbOverlay::queryX11CapsLockState());
+        auto hint = XkbOverlay::queryX11CapsLockState();
+        cachedCapsHint_ = hint;
+        if (useSysd_) {
+            if (sysdClient_.isConnected()) sysdClient_.setExternalCapsLockHint(hint);
+        } else {
+            capture_.setExternalCapsLockHint(hint);
+        }
     }
     QTimer::singleShot(400, this, [this]() { runXkbWatchdogCheck(true); });
     QTimer::singleShot(1800, this, [this]() { runXkbWatchdogCheck(true); });
@@ -592,10 +797,19 @@ void DaemonServer::runXkbWatchdogCheck(bool forceCheck) {
 }
 
 void DaemonServer::verifyAndEnsureXkbOverlay(bool allowReload, bool notifyOnFailure) {
+    auto setFallback = [&](int m) {
+        cachedXkbFallbackMethod_ = m;
+        if (useSysd_) {
+            if (sysdClient_.isConnected()) sysdClient_.setXkbFallbackMethod(m);
+        } else {
+            capture_.setXkbFallbackMethod(m);
+        }
+    };
+
     if (xwayland_env::isIsolatedTestEnv()) {
         xkbOverlayVerified_ = true;
         xkbDiagnosticNote_.clear();
-        capture_.setXkbFallbackMethod(-1);
+        setFallback(-1);
         return;
     }
 
@@ -624,7 +838,7 @@ void DaemonServer::verifyAndEnsureXkbOverlay(bool allowReload, bool notifyOnFail
         xkbDiagnosticNote_ = "Layout hiện tại là '" + layout +
                              (variant.empty() ? "" : "(" + variant + ")") +
                              "' (khác 'us' mặc định)";
-        capture_.setXkbFallbackMethod(static_cast<int>(pickSafeXkbFallbackMethod(be)));
+        setFallback(static_cast<int>(pickSafeXkbFallbackMethod(be)));
         if (notifyOnFailure && !xkbFailureNotified_ && config_.osdEnabled &&
             config_.defaultOutputMethod == OutputMethod::XkbKeymap) {
             xkbFailureNotified_ = true;
@@ -669,7 +883,7 @@ void DaemonServer::verifyAndEnsureXkbOverlay(bool allowReload, bool notifyOnFail
         xkbFailureNotified_ = false;
         xkbDiagnosticNote_.clear();
         lastVerifiedX11Display_ = curDisp;
-        capture_.setXkbFallbackMethod(-1);
+        setFallback(-1);
         return;
     }
 
@@ -681,7 +895,7 @@ void DaemonServer::verifyAndEnsureXkbOverlay(bool allowReload, bool notifyOnFail
             ? ((missing.empty() ? "Thiếu xkbcomp" : missing) + " (Wayland thuần vẫn giữ XKB)")
             : ("XWayland thiếu: " + (missing.empty() ? "agrave" : missing) +
                " (Wayland thuần vẫn giữ XKB)");
-        capture_.setXkbFallbackMethod(-1);
+        setFallback(-1);
         return;
     }
 
@@ -691,7 +905,7 @@ void DaemonServer::verifyAndEnsureXkbOverlay(bool allowReload, bool notifyOnFail
     } else {
         xkbDiagnosticNote_ = "Keymap đang chạy thiếu: " + (missing.empty() ? "agrave" : missing);
     }
-    capture_.setXkbFallbackMethod(static_cast<int>(pickSafeXkbFallbackMethod(be)));
+    setFallback(static_cast<int>(pickSafeXkbFallbackMethod(be)));
     if (notifyOnFailure && !xkbFailureNotified_ && config_.osdEnabled &&
         config_.defaultOutputMethod == OutputMethod::XkbKeymap) {
         xkbFailureNotified_ = true;
@@ -704,9 +918,20 @@ void DaemonServer::NotifyWindowFocus(
     const QString& appName,
     const QString& caption,
     const QString& windowId) {
-    // Sync effectiveVietnameseEnabled_ and epoch with EvdevCapture in case a hotkey toggle just ran.
-    lastFocusCheckEpoch_ = capture_.langToggleEpoch();
-    effectiveVietnameseEnabled_ = capture_.vietnameseEnabled();
+    // Sync effectiveVietnameseEnabled_ and epoch with I/O engine in case a hotkey toggle just ran.
+    if (useSysd_) {
+        if (sysdClient_.isConnected()) {
+            uint64_t ep = lastFocusCheckEpoch_;
+            bool vie = effectiveVietnameseEnabled_;
+            if (sysdClient_.getLanguageState(ep, vie)) {
+                lastFocusCheckEpoch_ = ep;
+                effectiveVietnameseEnabled_ = vie;
+            }
+        }
+    } else {
+        lastFocusCheckEpoch_ = capture_.langToggleEpoch();
+        effectiveVietnameseEnabled_ = capture_.vietnameseEnabled();
+    }
     focusTracker_.onWindowFocusChanged(
         appClass.toStdString(),
         appName.toStdString(),
@@ -718,8 +943,9 @@ void DaemonServer::NotifyWindowFocus(
     runXkbWatchdogCheck(false);
 }
 
-QString DaemonServer::computeViInactiveReason() const {
-    if (config_.safeMode || capture_.isInSafeMode()) {
+QString DaemonServer::computeViInactiveReason(const SysdStatusSnapshot* snap) const {
+    const bool isSafe = config_.safeMode || (snap ? snap->safeMode : capture_.isInSafeMode());
+    if (isSafe) {
         return QStringLiteral("safe_mode");
     }
     const WindowFocusInfo focus = focusTracker_.currentFocus();
@@ -730,7 +956,8 @@ QString DaemonServer::computeViInactiveReason() const {
     if (appProf && appProf->mode == AppMode::Excluded) {
         return QStringLiteral("app_excluded");
     }
-    if (appProf && appProf->mode == AppMode::GameMode && !capture_.isGameChatActive()) {
+    const bool isChatActive = snap ? snap->gameChatActive : capture_.isGameChatActive();
+    if (appProf && appProf->mode == AppMode::GameMode && !isChatActive) {
         return QStringLiteral("game_mode_3d");
     }
     if (!effectiveVietnameseEnabled_) {
@@ -753,13 +980,23 @@ void DaemonServer::NotifyInputMethodState(bool active, bool bridgeAlive) {
         imBridgeWatcher_.setWatchedServices(QStringList{});
     }
     if (!active || !bridgeAlive) {
-        capture_.setInputContext(false, false, false, false);
+        NotifyInputContext(false, false, false, false);
     }
     gameModeMonitor_.setWaylandImState(active, bridgeAlive);
 }
 
 void DaemonServer::NotifyInputContext(bool hasContext, bool hasSelection, bool hasTextAfterCursor, bool isUrlBar) {
-    capture_.setInputContext(hasContext, hasSelection, hasTextAfterCursor, isUrlBar);
+    cachedInputHasContext_ = hasContext;
+    cachedInputHasSelection_ = hasSelection;
+    cachedInputHasAfterCursor_ = hasTextAfterCursor;
+    cachedInputIsUrlBar_ = isUrlBar;
+    if (useSysd_) {
+        if (sysdClient_.isConnected()) {
+            sysdClient_.setInputContext(hasContext, hasSelection, hasTextAfterCursor, isUrlBar);
+        }
+    } else {
+        capture_.setInputContext(hasContext, hasSelection, hasTextAfterCursor, isUrlBar);
+    }
 }
 
 void DaemonServer::NotifyGnomePanelTray(bool active) {
@@ -792,9 +1029,10 @@ void DaemonServer::onGnomePanelTrayServiceUnregistered(const QString& /*serviceN
 }
 
 QString DaemonServer::GetStatusJson() {
+    const SysdStatusSnapshot snap = fetchIoStatusSnapshot();
     QJsonObject obj;
     obj["vietnamese_enabled"] = effectiveVietnameseEnabled_ && !config_.safeMode;
-    obj["safe_mode"] = config_.safeMode || capture_.isInSafeMode();
+    obj["safe_mode"] = config_.safeMode || snap.safeMode;
     obj["input_method"] = QString::fromStdString(config_.inputMethod);
     obj["output_charset"] = QString::fromStdString(config_.outputCharset);
     obj["output_method"] = QString::fromStdString(Config::outputMethodToString(config_.defaultOutputMethod));
@@ -804,19 +1042,21 @@ QString DaemonServer::GetStatusJson() {
     obj["active_caption"] = QString::fromStdString(focus.caption);
     obj["is_password_dialog"] = focus.isPasswordDialog;
     obj["game_mode_active"] = gameModeMonitor_.isGameModeActive();
-    obj["game_chat_active"] = capture_.isGameChatActive();
+    obj["game_chat_active"] = snap.gameChatActive;
     obj["game_signal_source"] = QString::fromUtf8(gameSignalSourceToString(gameModeMonitor_.currentSource()));
     obj["wayland_im_bridge_connected"] = gameModeMonitor_.isWaylandImBridgeAlive();
     obj["gnome_panel_tray_active"] = gnomePanelTrayActive_;
+    obj["privilege_separated"] = useSysd_;
+    obj["sysd_connected"] = useSysd_ && sysdClient_.isConnected();
 
-    obj["uinput_initialized"] = emitter_.isInitialized();
+    obj["uinput_initialized"] = snap.uinputInitialized;
     obj["xkb_overlay_installed"] = XkbOverlay::isOverlayInstalled();
     obj["xkb_overlay_active"] = xkbOverlayVerified_;
-    obj["xkb_fallback_active"] = (capture_.xkbFallbackMethod() >= 0);
+    obj["xkb_fallback_active"] = (snap.xkbFallbackMethod >= 0);
     obj["xkb_auto_heals"] = static_cast<qint64>(xkbAutoHealCount_);
-    obj["stuck_mod_recoveries"] = static_cast<qint64>(capture_.stuckModRecoveries());
-    obj["syn_drop_recoveries"] = static_cast<qint64>(capture_.synDropRecoveries());
-    obj["vi_inactive_reason"] = computeViInactiveReason();
+    obj["stuck_mod_recoveries"] = static_cast<qint64>(snap.stuckModRecoveries);
+    obj["syn_drop_recoveries"] = static_cast<qint64>(snap.synDropRecoveries);
+    obj["vi_inactive_reason"] = computeViInactiveReason(&snap);
     if (!xkbDiagnosticNote_.empty()) {
         obj["xkb_warning"] = QString::fromStdString(xkbDiagnosticNote_);
     }
@@ -824,10 +1064,9 @@ QString DaemonServer::GetStatusJson() {
     obj["desktop_backend"] = QString::fromUtf8(desktopBackendToString(focusTracker_.activeBackend()));
     obj["desktop_focus_active"] = focusTracker_.isDesktopMonitorActive();
 
-    auto devs = capture_.getMonitoredDevices();
     int kbdGrabbedCount = 0;
     QJsonArray devArr;
-    for (const auto& d : devs) {
+    for (const auto& d : snap.devices) {
         if (d.isKeyboard && d.isGrabbed) ++kbdGrabbedCount;
         QJsonObject dobj;
         dobj["path"] = QString::fromStdString(d.path);
@@ -847,7 +1086,7 @@ QString DaemonServer::GetStatusJson() {
     obj["recent_apps"] = recentArr;
 
     QJsonObject statsObj;
-    const auto& st = processor_.stats();
+    const auto& st = snap.stats;
     statsObj["total_keys"] = static_cast<qint64>(st.totalKeysProcessed);
     statsObj["vietnamese_transforms"] = static_cast<qint64>(st.vietnameseTransforms);
     statsObj["backtracks"] = static_cast<qint64>(st.backtracksCount);
@@ -859,8 +1098,25 @@ QString DaemonServer::GetStatusJson() {
 }
 
 QString DaemonServer::RunDiagnostics() {
+    if (useSysd_) {
+        SysdStatusSnapshot snap = fetchIoStatusSnapshot();
+        return QString::fromStdString(buildDiagnosticsReport(
+            nullptr,
+            nullptr,
+            &focusTracker_,
+            gameModeMonitor_.isWaylandImBridgeAlive(),
+            &snap,
+            true,
+            sysdClient_.isConnected()));
+    }
     return QString::fromStdString(buildDiagnosticsReport(
-        &emitter_, &capture_, &focusTracker_, gameModeMonitor_.isWaylandImBridgeAlive()));
+        &emitter_,
+        &capture_,
+        &focusTracker_,
+        gameModeMonitor_.isWaylandImBridgeAlive(),
+        nullptr,
+        false,
+        false));
 }
 
 void DaemonServer::Quit() {
@@ -900,7 +1156,15 @@ void DaemonServer::updateGameModeForFocus(const std::string& appClass, bool isPa
     bool isGame = (!isPasswordDialog && prof && prof->mode == AppMode::GameMode);
     if (!isGame) {
         gameModeMonitor_.setGameModeActive(false, appClass);
-        capture_.setGameChatActive(false, false);
+        cachedGameChatActive_ = false;
+        cachedGameSignalControlled_ = false;
+        if (useSysd_) {
+            if (sysdClient_.isConnected()) {
+                sysdClient_.setGameChatActive(false, false);
+            }
+        } else {
+            capture_.setGameChatActive(false, false);
+        }
         return;
     }
     bool textInputSupported = queryKWinTextInputSupported();
@@ -952,21 +1216,35 @@ std::string DaemonServer::buildDiagnosticsReport(
     const UinputEmitter* emitter,
     const EvdevCapture* capture,
     const FocusTracker* focus,
-    bool waylandImConnected) {
+    bool waylandImConnected,
+    const SysdStatusSnapshot* sysdSnapshot,
+    bool useSysd,
+    bool sysdConnected) {
     std::ostringstream oss;
     oss << "=== CHẨN ĐOÁN HỆ THỐNG VNSNOWKEY (LINUX WAYLAND / X11) ===\n\n";
 
-    // 1. Check /dev/uinput access
-    bool uinputWritable = (::access("/dev/uinput", R_OK | W_OK) == 0);
-    oss << "[1] Thiết bị ảo /dev/uinput:\n";
-    oss << "    - Tồn tại: " << (std::filesystem::exists("/dev/uinput") ? "CÓ" : "KHÔNG (cần modprobe uinput)") << "\n";
-    oss << "    - Quyền ghi (W_OK): " << (uinputWritable ? "OK (Có quyền)" : "LỖI (Không có quyền ghi!)") << "\n";
-    if (emitter) {
-        oss << "    - Virtual Keyboard đang chạy: " << (emitter->isInitialized() ? "OK" : "CHƯA KHỞI TẠO") << "\n";
+    // Check current user group membership & direct device exposure
+    int ngroups = 32;
+    std::vector<gid_t> groups(static_cast<size_t>(ngroups));
+    struct passwd* pw = ::getpwuid(::getuid());
+    bool inInputGroup = false;
+    std::string userName = pw ? pw->pw_name : "(unknown)";
+    std::string groupListStr;
+    if (pw && ::getgrouplist(pw->pw_name, pw->pw_gid, groups.data(), &ngroups) >= 0) {
+        for (int i = 0; i < ngroups; ++i) {
+            struct group* gr = ::getgrgid(groups[static_cast<size_t>(i)]);
+            if (gr && gr->gr_name) {
+                std::string gname(gr->gr_name);
+                if (gname == "input" || gname == "uinput") inInputGroup = true;
+                groupListStr += gname + " ";
+            }
+        }
     }
 
-    // 2. Check /dev/input/event* access
-    int readableEvents = 0;
+    const std::string sockPath = resolveSysdSocketPath();
+    const bool sockExists = std::filesystem::exists(sockPath);
+    const bool uinputUserWritable = (::access("/dev/uinput", R_OK | W_OK) == 0);
+    int userReadableEvents = 0;
     int totalEvents = 0;
     try {
         for (const auto& entry : std::filesystem::directory_iterator("/dev/input")) {
@@ -974,14 +1252,70 @@ std::string DaemonServer::buildDiagnosticsReport(
             if (fn.rfind("event", 0) == 0) {
                 ++totalEvents;
                 if (::access(entry.path().c_str(), R_OK) == 0) {
-                    ++readableEvents;
+                    ++userReadableEvents;
                 }
             }
         }
     } catch (...) {}
+
+    // 0. Privilege-separated security posture
+    oss << "[0] Bảo mật & Tách quyền (Privilege Separation):\n";
+    oss << "    - Chế độ vận hành: "
+        << (useSysd ? (sysdConnected ? "Tách quyền qua vnsnowkey-sysd (OK - Đã kết nối SO_PEERCRED)"
+                                    : "Tách quyền qua vnsnowkey-sysd (CHỜ KẾT NỐI vnsnowkey.service)")
+                    : (sockExists ? "System socket sẵn sàng (chưa dùng chế độ tách quyền)"
+                                  : "Trực tiếp trong user session (vnsnowkey.service chưa bật)"))
+        << "\n";
+    oss << "    - Cách ly /dev/input/event* khỏi app user thường: "
+        << (!inInputGroup && userReadableEvents == 0
+                ? "OK (Đã khóa: app user không đọc được phím thô)"
+                : (inInputGroup
+                       ? "CẢNH BÁO (User đang thuộc nhóm 'input' từ bản cũ — chạy 'sudo gpasswd -d $USER input' rồi đăng nhập lại để khóa chặt)"
+                       : "CẢNH BÁO (Rule/ACL udev 'uaccess' cũ đang mở event* cho user — dọn bằng 'setfacl -b' hoặc khởi động lại máy)"))
+        << "\n";
+    oss << "    - Cách ly /dev/uinput khỏi app user thường: "
+        << (!uinputUserWritable
+                ? "OK (Đã khóa khỏi app user)"
+                : (inInputGroup
+                       ? "MỞ (User đang thuộc nhóm 'input' — chạy 'sudo gpasswd -d $USER input' rồi đăng nhập lại)"
+                       : "CHÚ Ý (ACL ngoài VNSnowKey, vd kdeconnect/uaccess, đang mở /dev/uinput; /dev/input/event* vẫn khóa)"))
+        << "\n\n";
+
+    // 1. Check /dev/uinput status
+    const bool virtInitialized = sysdSnapshot ? sysdSnapshot->uinputInitialized
+                                              : (emitter ? emitter->isInitialized() : false);
+    oss << "[1] Thiết bị ảo /dev/uinput:\n";
+    oss << "    - Tồn tại: " << (std::filesystem::exists("/dev/uinput") ? "CÓ" : "KHÔNG (cần modprobe uinput)") << "\n";
+    if (useSysd) {
+        oss << "    - Quyền mở bởi vnsnowkey-sysd: "
+            << (sysdConnected ? (virtInitialized ? "OK" : "LỖI (sysd chưa mở được /dev/uinput)")
+                              : "CHƯA RÕ (vnsnowkey.service chưa kết nối)")
+            << "\n";
+    } else {
+        oss << "    - Quyền ghi trực tiếp (W_OK): " << (uinputUserWritable ? "OK (Có quyền)" : "LỖI (Không có quyền ghi!)") << "\n";
+    }
+    if (emitter || sysdSnapshot) {
+        oss << "    - Virtual Keyboard đang chạy: " << (virtInitialized ? "OK" : "CHƯA KHỞI TẠO") << "\n";
+    }
+
+    // 2. Check /dev/input/event*
     oss << "\n[2] Thiết bị đầu vào /dev/input/event*:\n";
-    oss << "    - Số node đọc được: " << readableEvents << " / " << totalEvents << "\n";
-    if (capture) {
+    oss << "    - Tổng số node hệ thống: " << totalEvents
+        << " (user thường đọc được: " << userReadableEvents << ")\n";
+    if (sysdSnapshot) {
+        int kbds = 0, mice = 0;
+        for (const auto& d : sysdSnapshot->devices) {
+            if (d.isKeyboard && d.isGrabbed) ++kbds;
+            if (d.isMouse) ++mice;
+        }
+        oss << "    - Bàn phím đang chiếm quyền (EVIOCGRAB bởi vnsnowkey-sysd): " << kbds << "\n";
+        oss << "    - Thiết bị chuột theo dõi click: " << mice << "\n";
+        oss << "    - Tự phục hồi modifier kẹt (EVIOCGKEY): " << sysdSnapshot->stuckModRecoveries << "\n";
+        for (const auto& d : sysdSnapshot->devices) {
+            oss << "      * " << d.path << " [" << d.name << "] "
+                << (d.isKeyboard ? "(Bàn phím" + std::string(d.isGrabbed ? " - ĐÃ GRAB)" : " - CHƯA GRAB)") : "(Chuột)") << "\n";
+        }
+    } else if (capture) {
         auto devs = capture->getMonitoredDevices();
         int kbds = 0, mice = 0;
         for (const auto& d : devs) {
@@ -999,24 +1333,14 @@ std::string DaemonServer::buildDiagnosticsReport(
 
     // 3. Check user group membership
     oss << "\n[3] Quyền người dùng & Nhóm (Groups):\n";
-    int ngroups = 32;
-    std::vector<gid_t> groups(static_cast<size_t>(ngroups));
-    struct passwd* pw = ::getpwuid(::getuid());
-    bool inInputGroup = false;
-    if (pw && ::getgrouplist(pw->pw_name, pw->pw_gid, groups.data(), &ngroups) >= 0) {
-        oss << "    - User: " << pw->pw_name << " (uid=" << ::getuid() << ")\n";
-        oss << "    - Groups: ";
-        for (int i = 0; i < ngroups; ++i) {
-            struct group* gr = ::getgrgid(groups[static_cast<size_t>(i)]);
-            if (gr && gr->gr_name) {
-                std::string gname(gr->gr_name);
-                if (gname == "input" || gname == "uinput") inInputGroup = true;
-                oss << gname << " ";
-            }
-        }
-        oss << "\n";
+    oss << "    - User: " << userName << " (uid=" << ::getuid() << ")\n";
+    if (!groupListStr.empty()) {
+        oss << "    - Groups: " << groupListStr << "\n";
     }
-    oss << "    - Thuộc nhóm 'input': " << (inInputGroup ? "OK" : "CHƯA (chạy: sudo usermod -aG input $USER)") << "\n";
+    oss << "    - Trạng thái nhóm 'input' trên user thường: "
+        << (inInputGroup ? "CÒN NẰM TRONG 'input' (khuyến nghị gỡ để chống đọc lén bàn phím)"
+                         : "SẠCH (Không nằm trong 'input' — đúng chuẩn tách quyền)")
+        << "\n";
 
     // 4. Wayland & XKB Overlay & KWin Script
     const char* xdgSession = std::getenv("XDG_SESSION_TYPE");
@@ -1090,15 +1414,26 @@ std::string DaemonServer::buildDiagnosticsReport(
         oss << "    - Wayland Input Method Bridge (vnsnowkey-im): OK (Đang kết nối zwp_input_method_v1)\n";
     }
 
-    if (!uinputWritable || readableEvents == 0) {
-        oss << "\n[!] HƯỚNG DẪN KHẮC PHỤC LỖI QUYỀN TRUY CẬP:\n"
-            << "    1. Nạp udev rule & kích hoạt quyền uaccess / nhóm input:\n"
+    if ((useSysd && !sysdConnected) || (!useSysd && (!uinputUserWritable || userReadableEvents == 0))) {
+        oss << "\n[!] HƯỚNG DẪN KHẮC PHỤC QUYỀN TRUY CẬP:\n"
+            << "    1. Nạp module uinput & udev rule chuẩn:\n"
             << "       sudo modprobe uinput\n"
-            << "       sudo cp /usr/lib/udev/rules.d/70-vnsnowkey-uinput.rules /etc/udev/rules.d/ 2>/dev/null || true\n"
-            << "       sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=misc --subsystem-match=input\n"
-            << "    2. Thêm user vào nhóm input:\n"
-            << "       sudo usermod -aG input $USER\n"
-            << "    3. Đăng xuất và đăng nhập lại (hoặc reboot nếu vẫn chưa nhận nhóm input).\n";
+            << "       sudo setfacl -b /dev/input/event* /dev/uinput 2>/dev/null || true\n"
+            << "       sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=misc --action=change && sudo udevadm trigger --subsystem-match=input --action=change\n"
+            << "    2. Tạo user hệ thống & bật service tách quyền vnsnowkey.service:\n"
+            << "       sudo systemd-sysusers\n"
+            << "       sudo systemctl daemon-reload && sudo systemctl enable --now vnsnowkey.service\n"
+            << "    3. Khởi động lại phiên người dùng nếu cần:\n"
+            << "       systemctl --user restart vnsnowkeyd.service vnsnowkey-gui.service\n";
+    } else if (userReadableEvents > 0 || inInputGroup) {
+        oss << "\n[!] HƯỚNG DẪN KHÓA CHẶT QUYỀN /dev/input/event*:\n";
+        if (inInputGroup) {
+            oss << "    - Gỡ user khỏi nhóm 'input' cũ: sudo gpasswd -d $USER input (sau đó đăng xuất/đăng nhập lại)\n";
+        }
+        if (userReadableEvents > 0) {
+            oss << "    - Dọn rule/ACL uaccess cũ ngay không cần reboot:\n"
+                << "      sudo rm -f /etc/udev/rules.d/*vnsnowkey* && sudo setfacl -b /dev/input/event* /dev/uinput && sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=misc --action=change && sudo udevadm trigger --subsystem-match=input --action=change\n";
+        }
     }
 
     return oss.str();

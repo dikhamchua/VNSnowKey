@@ -1,6 +1,6 @@
 # Maintainer: VNSnowKey Contributors <vnsnowkey@archlinux.local>
 pkgname=vnsnowkey
-pkgver=2.0.4
+pkgver=3.0.0
 pkgrel=1
 pkgdesc="Vietnamese Input Method (BambooEngine core, evdev + uinput) for Linux Wayland and X11 (KDE, GNOME, Hyprland, Sway)"
 arch=('x86_64' 'aarch64')
@@ -43,7 +43,7 @@ prepare() {
          "$startdir/assets" \
          "$startdir/packaging" \
          "$srcdir/vnsnowkey-build/"
-  for mod in engine config input output focus daemon cli gui im; do
+  for mod in engine config input ipc output focus daemon cli gui im sysd; do
     cp -rf "$startdir/src/$mod" "$srcdir/vnsnowkey-build/src/"
   done
 }
@@ -57,6 +57,7 @@ check() {
   cd "$srcdir/vnsnowkey-build"
   ./build/test_bamboo_engine
   ./build/test_uinput_harness
+  ./build/test_sysd_security
   ./build/test_e2e_daemon
   QT_QPA_PLATFORM=offscreen ./build/test_app_integration
   ./build/test_gui_single_instance

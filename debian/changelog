@@ -1,3 +1,12 @@
+vnsnowkey (3.0.0) unstable; urgency=medium
+
+  * Privilege-Separated Input Architecture (vnsnowkey-sysd): isolate /dev/input/event* and /dev/uinput into a sandboxed system service running as dedicated 'vnsnowkey' user (ProtectHome=yes, PrivateNetwork=yes, CapabilityBoundingSet=, RestrictAddressFamilies=AF_UNIX, DevicePolicy=closed) with SO_PEERCRED, systemd-logind physical seat verification (Wayland, X11, and TTY-launched sessions), /proc/<pid>/exe path verification, and exclusive controller lock.
+  * Remove TAG+="uaccess" on /dev/input/event* and /dev/uinput and stop adding regular desktop users to the 'input' group so unprivileged user apps cannot keylog or inject synthetic keys.
+  * Fix GNOME Shell Top Bar PanelIndicator (Gio.bus_watch_name/unwatch_name + GNOME 49+ Clutter.ClickGesture compatibility) for single left-click VI/EN toggle on Ubuntu/Fedora GNOME.
+  * Full clean uninstaller across Arch, Debian/Ubuntu, Fedora, openSUSE, X11 and Wayland (removes legacy input/uinput groups, refreshes udev ACLs, cleans system user/units/XKB/desktop caches).
+
+ -- VNSnowKey Contributors <vnsnowkey@localhost>  Mon, 30 Nov 2026 12:25:00 +0700
+
 vnsnowkey (2.0.4) unstable; urgency=medium
 
   * Fix HAVE_KF6_SNI=0 StatusNotifierItem for Fedora/openSUSE KDE (qint32 WindowId, non-Q_NOREPLY Activate, ProvideXdgActivationToken, no QSystemTrayIcon race) so left-clicking the tray icon toggles VI/EN identically to KDE.

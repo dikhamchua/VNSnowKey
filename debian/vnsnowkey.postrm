@@ -1,0 +1,35 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+    rm -rf /run/vnsnowkey
+    if command -v udevadm >/dev/null 2>&1; then
+        udevadm control --reload-rules >/dev/null 2>&1 || true
+        udevadm settle --timeout=3 >/dev/null 2>&1 || true
+        if command -v setfacl >/dev/null 2>&1; then
+            setfacl -b /dev/input/event* /dev/uinput >/dev/null 2>&1 || true
+        fi
+        udevadm trigger --subsystem-match=misc --action=change >/dev/null 2>&1 || true
+        udevadm trigger --subsystem-match=input --action=change >/dev/null 2>&1 || true
+        udevadm settle --timeout=3 >/dev/null 2>&1 || true
+    fi
+    if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -d /usr/share/icons/hicolor ]; then
+        gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+    fi
+fi
+
+if [ "$1" = "purge" ]; then
+    rm -f /etc/udev/rules.d/70-vnsnowkey-uinput.rules /etc/udev/rules.d/99-vnsnowkey-uinput.rules
+    if getent passwd vnsnowkey >/dev/null 2>&1; then
+        userdel vnsnowkey >/dev/null 2>&1 || deluser --system vnsnowkey >/dev/null 2>&1 || true
+    fi
+    if getent group vnsnowkey >/dev/null 2>&1; then
+        groupdel vnsnowkey >/dev/null 2>&1 || delgroup --system vnsnowkey >/dev/null 2>&1 || true
+    fi
+fi
+
+#DEBHELPER#
+exit 0

@@ -12,6 +12,7 @@
 
 #include "../config/config.hpp"
 #include "../daemon/daemon_server.hpp"
+#include "../daemon/diagnostics_colors.hpp"
 #include "../engine/charset_encoder.hpp"
 #include "../output/uinput_emitter.hpp"
 #include <QCoreApplication>
@@ -23,11 +24,12 @@
 #include <filesystem>
 #include <iostream>
 #include <string>
+#include <unistd.h>
 
 namespace {
 
 void printUsage() {
-    std::cout << "VNSnowKey CLI v2.0.4 — Bộ gõ tiếng Việt cho Linux (Wayland & X11)\n\n"
+    std::cout << "VNSnowKey CLI v3.0.0 — Bộ gõ tiếng Việt cho Linux (Wayland & X11)\n\n"
               << "Cách dùng:\n"
               << "  vnsnowkey ctl toggle                 Đổi nhanh chế độ Tiếng Việt (VI) / Tiếng Anh (EN)\n"
               << "  vnsnowkey ctl vi                     Chuyển sang chế độ Tiếng Việt (VI)\n"
@@ -153,14 +155,26 @@ int main(int argc, char* argv[]) {
     QDBusInterface iface("org.vnsnowkey.Daemon", "/org/vnsnowkey/Daemon", "org.vnsnowkey.Daemon", QDBusConnection::sessionBus());
 
     if (sub == "doctor" || sub == "diagnostics") {
+        std::string report;
         if (iface.isValid()) {
             QDBusReply<QString> rep = iface.call("RunDiagnostics");
             if (rep.isValid()) {
-                std::cout << rep.value().toStdString();
-                return 0;
+                report = rep.value().toStdString();
+                QDBusReply<QString> statusRep = iface.call("GetStatus");
+                if (statusRep.isValid() && !statusRep.value().isEmpty()) {
+                    report += "\n=== TRẠNG THÁI DAEMON TRỰC TIẾP (org.vnsnowkey.Daemon) ===\n";
+                    report += statusRep.value().toStdString();
+                }
             }
         }
-        std::cout << vnsnowkey::DaemonServer::buildDiagnosticsReport();
+        if (report.empty()) {
+            report = vnsnowkey::DaemonServer::buildDiagnosticsReport();
+        }
+        const char* termEnv = std::getenv("TERM");
+        const bool useColor = (::isatty(STDOUT_FILENO) == 1) &&
+                              (std::getenv("NO_COLOR") == nullptr) &&
+                              (!termEnv || std::string_view(termEnv) != "dumb");
+        std::cout << vnsnowkey::formatDiagnosticsWithAnsi(report, useColor);
         return 0;
     }
 

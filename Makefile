@@ -31,6 +31,8 @@ BASE_LIBS   := $(shell pkg-config --libs xkbcommon libevdev) -lpthread
 
 IM_CFLAGS   := -I$(BUILD_DIR) $(shell pkg-config --cflags wayland-client libsystemd)
 IM_LIBS     := $(shell pkg-config --libs wayland-client libsystemd)
+SYSTEMD_CFLAGS := $(shell pkg-config --cflags libsystemd)
+SYSTEMD_LIBS   := $(shell pkg-config --libs libsystemd)
 
 QT_CORE_CFLAGS := $(shell pkg-config --cflags Qt6Core Qt6DBus)
 QT_CORE_LIBS   := $(shell pkg-config --libs Qt6Core Qt6DBus)
@@ -62,6 +64,15 @@ CORE_IO_OBJS := \
 	$(BUILD_DIR)/uinput_emitter.o \
 	$(BUILD_DIR)/evdev_capture.o
 
+SYS_IPC_OBJS := \
+	$(BUILD_DIR)/sysd_protocol.o \
+	$(BUILD_DIR)/sysd_client.o
+
+SYSD_SERVER_OBJS := \
+	$(BUILD_DIR)/sysd_protocol.o \
+	$(BUILD_DIR)/sysd_server.o \
+	$(BUILD_DIR)/main_sysd.o
+
 DAEMON_OBJS := \
 	$(BUILD_DIR)/focus_tracker.o \
 	$(BUILD_DIR)/game_mode_monitor.o \
@@ -77,6 +88,7 @@ GUI_OBJS := \
 	$(BUILD_DIR)/moc_settings_window.o
 
 BINARIES := \
+	$(BUILD_DIR)/vnsnowkey-sysd \
 	$(BUILD_DIR)/vnsnowkeyd \
 	$(BUILD_DIR)/vnsnowkey \
 	$(BUILD_DIR)/vnsnowkey-gui \
@@ -85,6 +97,7 @@ BINARIES := \
 TEST_BINARIES := \
 	$(BUILD_DIR)/test_bamboo_engine \
 	$(BUILD_DIR)/test_uinput_harness \
+	$(BUILD_DIR)/test_sysd_security \
 	$(BUILD_DIR)/test_e2e_daemon \
 	$(BUILD_DIR)/test_app_integration \
 	$(BUILD_DIR)/test_gui_single_instance
@@ -111,6 +124,19 @@ $(BUILD_DIR)/uinput_emitter.o: src/output/uinput_emitter.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(BASE_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/evdev_capture.o: src/input/evdev_capture.cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(BASE_CFLAGS) -c $< -o $@
+
+# IPC & System Daemon objects
+$(BUILD_DIR)/sysd_protocol.o: src/ipc/sysd_protocol.cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(BASE_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/sysd_client.o: src/ipc/sysd_client.cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(BASE_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/sysd_server.o: src/ipc/sysd_server.cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(BASE_CFLAGS) $(SYSTEMD_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/main_sysd.o: src/sysd/main_sysd.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(BASE_CFLAGS) -c $< -o $@
 
 # Focus & Daemon objects
@@ -187,8 +213,11 @@ $(BUILD_DIR)/test_bamboo_engine.o: tests/test_bamboo_engine.cpp | $(BUILD_DIR)
 $(BUILD_DIR)/test_uinput_harness.o: tests/test_uinput_harness.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(BASE_CFLAGS) -c $< -o $@
 
+$(BUILD_DIR)/test_sysd_security.o: tests/test_sysd_security.cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(BASE_CFLAGS) $(SYSTEMD_CFLAGS) -c $< -o $@
+
 $(BUILD_DIR)/test_e2e_daemon.o: tests/test_e2e_daemon.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) $(BASE_CFLAGS) $(shell pkg-config --cflags libsystemd) -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(BASE_CFLAGS) $(SYSTEMD_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/test_app_integration.o: tests/test_app_integration.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(BASE_CFLAGS) $(QT_GUI_CFLAGS) -c $< -o $@
@@ -197,10 +226,13 @@ $(BUILD_DIR)/test_gui_single_instance.o: tests/test_gui_single_instance.cpp | $(
 	$(CXX) $(CXXFLAGS) $(BASE_CFLAGS) $(QT_CORE_CFLAGS) $(if $(filter 1,$(HAVE_KF6_SNI)),-DVNSNOWKEY_HAVE_KF6_SNI=1) -c $< -o $@
 
 # Link targets
-$(BUILD_DIR)/vnsnowkeyd: $(ENGINE_OBJS) $(CORE_IO_OBJS) $(DAEMON_OBJS) $(BUILD_DIR)/main_daemon.o
+$(BUILD_DIR)/vnsnowkey-sysd: $(ENGINE_OBJS) $(CORE_IO_OBJS) $(SYSD_SERVER_OBJS)
+	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) $(BASE_LIBS) $(SYSTEMD_LIBS) -o $@
+
+$(BUILD_DIR)/vnsnowkeyd: $(ENGINE_OBJS) $(CORE_IO_OBJS) $(SYS_IPC_OBJS) $(DAEMON_OBJS) $(BUILD_DIR)/main_daemon.o
 	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) $(BASE_LIBS) $(QT_CORE_LIBS) -o $@
 
-$(BUILD_DIR)/vnsnowkey: $(ENGINE_OBJS) $(CORE_IO_OBJS) $(DAEMON_OBJS) $(BUILD_DIR)/main_cli.o
+$(BUILD_DIR)/vnsnowkey: $(ENGINE_OBJS) $(CORE_IO_OBJS) $(SYS_IPC_OBJS) $(DAEMON_OBJS) $(BUILD_DIR)/main_cli.o
 	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) $(BASE_LIBS) $(QT_CORE_LIBS) -o $@
 
 $(BUILD_DIR)/vnsnowkey-gui: $(ENGINE_OBJS) $(BUILD_DIR)/config.o $(BUILD_DIR)/xkb_overlay.o $(GUI_OBJS)
@@ -215,8 +247,11 @@ $(BUILD_DIR)/test_bamboo_engine: $(BUILD_DIR)/test_bamboo_engine.o $(ENGINE_OBJS
 $(BUILD_DIR)/test_uinput_harness: $(BUILD_DIR)/test_uinput_harness.o $(ENGINE_OBJS) $(CORE_IO_OBJS)
 	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) $(BASE_LIBS) -o $@
 
+$(BUILD_DIR)/test_sysd_security: $(BUILD_DIR)/test_sysd_security.o $(ENGINE_OBJS) $(CORE_IO_OBJS) $(BUILD_DIR)/sysd_protocol.o $(BUILD_DIR)/sysd_server.o $(BUILD_DIR)/sysd_client.o
+	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) $(BASE_LIBS) $(SYSTEMD_LIBS) -o $@
+
 $(BUILD_DIR)/test_e2e_daemon: $(BUILD_DIR)/test_e2e_daemon.o $(ENGINE_OBJS) $(CORE_IO_OBJS)
-	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) $(BASE_LIBS) $(shell pkg-config --libs libsystemd) -o $@
+	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) $(BASE_LIBS) $(SYSTEMD_LIBS) -o $@
 
 $(BUILD_DIR)/test_app_integration: $(BUILD_DIR)/test_app_integration.o $(ENGINE_OBJS) $(CORE_IO_OBJS) $(BUILD_DIR)/focus_tracker.o $(BUILD_DIR)/game_mode_monitor.o $(GUI_SNI_OBJS) $(BUILD_DIR)/tray_controller.o $(BUILD_DIR)/settings_window.o $(BUILD_DIR)/moc_tray_controller.o $(BUILD_DIR)/moc_settings_window.o
 	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) $(BASE_LIBS) $(QT_GUI_LIBS) -o $@
@@ -231,6 +266,7 @@ DBUS_SESSION_RUN := $(shell command -v dbus-run-session 2>/dev/null)
 test: all
 	./$(BUILD_DIR)/test_bamboo_engine
 	./$(BUILD_DIR)/test_uinput_harness
+	./$(BUILD_DIR)/test_sysd_security
 	$(DBUS_SESSION_RUN) ./$(BUILD_DIR)/test_e2e_daemon
 	QT_QPA_PLATFORM=offscreen $(DBUS_SESSION_RUN) ./$(BUILD_DIR)/test_app_integration
 	$(DBUS_SESSION_RUN) ./$(BUILD_DIR)/test_gui_single_instance
@@ -241,6 +277,7 @@ sanitize:
 	$(MAKE) -j$$(nproc) SANITIZE=1 all
 	./$(BUILD_DIR)/test_bamboo_engine
 	./$(BUILD_DIR)/test_uinput_harness
+	./$(BUILD_DIR)/test_sysd_security
 	$(DBUS_SESSION_RUN) ./$(BUILD_DIR)/test_e2e_daemon
 	QT_QPA_PLATFORM=offscreen $(DBUS_SESSION_RUN) ./$(BUILD_DIR)/test_app_integration
 	$(DBUS_SESSION_RUN) ./$(BUILD_DIR)/test_gui_single_instance
@@ -248,12 +285,16 @@ sanitize:
 	$(MAKE) -j$$(nproc) all
 
 install: $(BINARIES)
+	install -Dm755 $(BUILD_DIR)/vnsnowkey-sysd "$(DESTDIR)$(PREFIX)/bin/vnsnowkey-sysd"
 	install -Dm755 $(BUILD_DIR)/vnsnowkeyd "$(DESTDIR)$(PREFIX)/bin/vnsnowkeyd"
 	install -Dm755 $(BUILD_DIR)/vnsnowkey "$(DESTDIR)$(PREFIX)/bin/vnsnowkey"
 	install -Dm755 $(BUILD_DIR)/vnsnowkey-gui "$(DESTDIR)$(PREFIX)/bin/vnsnowkey-gui"
 	install -Dm755 $(BUILD_DIR)/vnsnowkey-im "$(DESTDIR)$(PREFIX)/bin/vnsnowkey-im"
 	install -Dm644 packaging/70-vnsnowkey-uinput.rules "$(DESTDIR)$(PREFIX)/lib/udev/rules.d/70-vnsnowkey-uinput.rules"
 	install -Dm644 packaging/vnsnowkey-uinput.conf "$(DESTDIR)$(PREFIX)/lib/modules-load.d/vnsnowkey-uinput.conf"
+	install -Dm644 packaging/sysusers-vnsnowkey.conf "$(DESTDIR)$(PREFIX)/lib/sysusers.d/vnsnowkey.conf"
+	install -Dm644 packaging/vnsnowkey.service "$(DESTDIR)$(PREFIX)/lib/systemd/system/vnsnowkey.service"
+	install -Dm644 packaging/90-vnsnowkey-system.preset "$(DESTDIR)$(PREFIX)/lib/systemd/system-preset/90-vnsnowkey.preset"
 	install -Dm644 packaging/vnsnowkeyd.service "$(DESTDIR)$(PREFIX)/lib/systemd/user/vnsnowkeyd.service"
 	install -Dm644 packaging/vnsnowkey-gui.service "$(DESTDIR)$(PREFIX)/lib/systemd/user/vnsnowkey-gui.service"
 	install -Dm644 packaging/90-vnsnowkey.preset "$(DESTDIR)$(PREFIX)/lib/systemd/user-preset/90-vnsnowkey.preset"

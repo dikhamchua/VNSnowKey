@@ -1,7 +1,7 @@
 # VNSnowKey — Bộ gõ Tiếng Việt cho Linux (Wayland & X11)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Release: 2.0.4](https://img.shields.io/badge/Release-2.0.4-success.svg)](https://github.com/hotantruyen/VNSnowKey/releases)
+[![Release: 3.0.0](https://img.shields.io/badge/Release-3.0.0-success.svg)](https://github.com/hotantruyen/VNSnowKey/releases)
 [![Platform: Linux](https://img.shields.io/badge/Platform-Arch%20%7C%20Ubuntu%20%7C%20Debian%20%7C%20Fedora%20%7C%20openSUSE-lightgrey.svg)](docs/INSTALL.md)
 
 **VNSnowKey** là bộ gõ tiếng Việt mã nguồn mở dành cho Linux, hỗ trợ toàn diện **KDE Plasma, GNOME Shell, Hyprland, Sway, XFCE và X11** trên các bản phân phối phổ biến (**Arch Linux, Ubuntu, Debian, Fedora, openSUSE**).
@@ -82,46 +82,49 @@ Script sẽ tự động nhận diện distro, kiểm tra checksum SHA-256, cài
 
 #### Arch Linux / Manjaro / CachyOS / EndeavourOS
 ```bash
-sudo pacman -U vnsnowkey-2.0.4-x86_64.pkg.tar.zst
+sudo pacman -U vnsnowkey-3.0.0-x86_64.pkg.tar.zst
 ```
 
 #### Ubuntu 24.04+ / Debian 12+ / Linux Mint / Pop!_OS
 ```bash
 sudo apt update
-sudo apt install --reinstall ./vnsnowkey_2.0.4_amd64.deb
+sudo apt install --reinstall ./vnsnowkey_3.0.0_amd64.deb
 ```
 
 #### Fedora 41+
 ```bash
-sudo dnf install ./vnsnowkey-2.0.4-x86_64.rpm
+sudo dnf install ./vnsnowkey-3.0.0-x86_64.rpm
 ```
 
 #### openSUSE Tumbleweed
 ```bash
-sudo zypper install --allow-unsigned-rpm ./vnsnowkey-2.0.4-x86_64.rpm
+sudo zypper install --allow-unsigned-rpm ./vnsnowkey-3.0.0-x86_64.rpm
 ```
 
 ---
 
 ## Cấu hình quyền thiết bị & Dịch vụ nền
 
-Nếu cài đặt thủ công từ gói hoặc biên dịch từ mã nguồn, hãy thiết lập quyền truy cập thiết bị nhân Linux (`/dev/uinput` và `/dev/input/event*`) 1 lần cho tài khoản của bạn:
+Từ phiên bản **3.0.0**, VNSnowKey dùng kiến trúc **tách quyền (Privilege Separation)**:
+- **Tài khoản người dùng thường (`$USER`) KHÔNG cần thuộc nhóm `input`** và không mở ACL `uaccess` cho `/dev/input/event*` hay `/dev/uinput`.
+- Nếu cài qua gói `.pkg.tar.zst` / `.deb` / `.rpm` hoặc `./install.sh`, hệ thống tự tạo user cô lập `vnsnowkey`, nạp udev rule và bật sẵn `vnsnowkey.service` + user services.
+- Nếu biên dịch và cài thủ công từ mã nguồn, chạy:
 
 ```bash
-# 1. Kích hoạt module uinput và thêm tài khoản vào nhóm input
+sudo systemd-sysusers
 sudo modprobe uinput
-sudo usermod -aG input "$USER"
 sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=misc --subsystem-match=input
+sudo systemctl daemon-reload && sudo systemctl enable --now vnsnowkey.service
 ```
 
-> **Quan trọng**: Sau khi chạy lệnh trên, hãy **đăng xuất (Log Out)** và **đăng nhập lại** để quyền nhóm `input` được áp dụng vào phiên làm việc.
-
-Sau khi đăng nhập lại, bật dịch vụ người dùng:
+Sau đó bật dịch vụ người dùng (không cần thêm `$USER` vào nhóm `input`):
 
 ```bash
 systemctl --user daemon-reload
 systemctl --user enable --now vnsnowkeyd.service vnsnowkey-gui.service
 ```
+
+*(Nếu nâng cấp từ bản `< 3.0.0` trước đây từng thêm user vào nhóm `input`, bạn nên gỡ bớt bằng `sudo gpasswd -d "$USER" input` rồi đăng xuất/đăng nhập lại để khóa chặt hoàn toàn.)*
 
 ### Thiết lập bổ sung theo môi trường Desktop:
 - **KDE Plasma (Wayland)**:
@@ -198,7 +201,7 @@ Mở giao diện cài đặt từ menu ứng dụng hoặc nhấp chuột phải
 - Xem nhật ký hoạt động thời gian thực (`log`), hỗ trợ kiểm tra phát hiện lỗi nhanh chóng.
 
 ### 7. Giới thiệu
-- Hiển thị phiên bản hiện tại (**v2.0.4**), tác giả phát triển (**Hồ Tấn Truyền**), và giấy phép mã nguồn mở **GPL-3.0-or-later**.
+- Hiển thị phiên bản hiện tại (**v3.0.0**), tác giả phát triển (**Hồ Tấn Truyền**), và giấy phép mã nguồn mở **GPL-3.0-or-later**.
 - Nút **Kiểm tra cập nhật mới**: Tự động kết nối tới GitHub Releases để thông báo khi có phiên bản mới hơn.
 
 ---
@@ -260,7 +263,7 @@ cd VNSnowKey
 # Biên dịch toàn bộ các thành phần
 make -j$(nproc) all
 
-# Chạy toàn bộ 5 bộ kiểm thử tự động
+# Chạy toàn bộ 6 bộ kiểm thử tự động
 QT_QPA_PLATFORM=offscreen make test
 
 # Cài đặt vào hệ thống
@@ -288,9 +291,9 @@ Hoặc chạy với cờ `--purge` để xóa luôn cả thư mục cấu hình 
 
 ## Bảo mật & Quyền riêng tư
 
-- **Không chạy với quyền root**: Tất cả các thành phần `vnsnowkeyd` và `vnsnowkey-gui` đều hoạt động dưới quyền người dùng thông thường (`user`) thông qua nhóm `input`.
-- **Hoàn toàn ngoại tuyến**: Không mở socket mạng để gửi nhận dữ liệu gõ phím.
-- **Không lưu nhật ký gõ phím**: Bộ gõ không ghi lại nội dung gõ phím vào ổ đĩa. Mặc định các ký tự chữ và số trong nhật ký gỡ lỗi đều được mã hóa ẩn danh (`[REDACTED_KEY]`).
+- **Tách quyền nghiêm ngặt (Privilege Separation)**: Lõi đọc/ghi thiết bị `vnsnowkey-sysd` chạy dưới tài khoản hệ thống riêng `vnsnowkey` trong sandbox systemd (`ProtectHome=yes`, `PrivateNetwork=yes`, `ProtectSystem=strict`, `CapabilityBoundingSet=`, `MemoryDenyWriteExecute=yes`, `DevicePolicy=closed`), **không mở quyền `/dev/input/event*` hay `/dev/uinput` cho tài khoản user thường** — ứng dụng người dùng thông thường không thể đọc lén bàn phím hay giả lập phím bấm.
+- **Xác thực kết nối & Chống exfiltrate phím thô**: Giao tiếp Unix socket `/run/vnsnowkey/sysd.sock` kiểm tra `SO_PEERCRED`, seat vật lý qua `systemd-logind`, đường dẫn thực thi `/proc/<pid>/exe`, chỉ nhận 1 controller duy nhất và **không bao giờ truyền keystroke thô** (kể cả mật khẩu) qua IPC sang user space.
+- **Hoàn toàn ngoại tuyến & không lưu nhật ký gõ**: `RestrictAddressFamilies=AF_UNIX` ngăn mọi kết nối mạng; phím chữ/số trong log debug mặc định được ẩn danh (`[REDACTED_KEY]`).
 
 ---
 

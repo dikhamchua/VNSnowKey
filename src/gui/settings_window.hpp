@@ -121,6 +121,7 @@ private:
     bool isDarkTheme() const;
     void applyTheme();
     void refreshThemeIcons();
+    void applyDiagnosticsHighlighting();
     void syncSystemdAutostart(bool enabled, bool runSystemctl);
     QDBusInterface* ensureDbus();
 
@@ -198,6 +199,7 @@ private:
     QLabel* statsSummaryLabel_ = nullptr;
 
     // Page 6: Chẩn đoán
+    QLabel* diagnosticsBannerLabel_ = nullptr;
     QPlainTextEdit* diagnosticsOutputEdit_ = nullptr;
 
     // Page 7: Giới thiệu

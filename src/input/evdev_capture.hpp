@@ -34,6 +34,7 @@ struct GrabbedDeviceInfo {
     bool isKeyboard = false;
     bool isMouse = false;
     bool isGrabbed = false;
+    bool hasRepeat = false;
     uint16_t heldModMask = 0;
 };
 
@@ -218,9 +219,12 @@ private:
     bool triggerKeyHotkey(uint16_t code, uint8_t currentMods);
 
     std::bitset<KEY_MAX + 1> forwardedKeys_;
+    std::bitset<KEY_MAX + 1> tapSwallowedNavKeys_;
     std::bitset<KEY_MAX + 1> swallowedKeys_;
     std::bitset<KEY_MAX + 1> suppressedModReleases_;
     std::chrono::steady_clock::time_point lastKeystrokeTime_;
+    std::chrono::steady_clock::time_point navHoldStartTime_;
+    bool navHoldActive_ = false;
 
     LanguageToggleCallback onLangToggled_;
     PanicModeCallback onPanic_;

@@ -7,6 +7,7 @@
 
 #include "settings_window.hpp"
 #include "tray_controller.hpp"
+#include "../daemon/diagnostics_colors.hpp"
 #include "../engine/bamboo_utils.hpp"
 #include "../engine/charset_encoder.hpp"
 #include "../engine/macro_table.hpp"
@@ -26,6 +27,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFocusEvent>
+#include <QFontDatabase>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGridLayout>
@@ -41,6 +43,9 @@
 #include <QStyleHints>
 #include <QStyledItemDelegate>
 #include <QSvgRenderer>
+#include <QTextBlock>
+#include <QTextCharFormat>
+#include <QTextCursor>
 #include <QTextStream>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -541,6 +546,7 @@ void SettingsWindow::applyTheme() {
     ).arg(cardBg, cardBorder, headerBg, titleColor, subColor, linkColor, sidebarBg, sidebarHover));
 
     refreshThemeIcons();
+    applyDiagnosticsHighlighting();
     inApplyTheme_ = false;
 }
 
@@ -663,7 +669,12 @@ void SettingsWindow::setupUi() {
         pagesStack_->addWidget(p.widget);
     }
     refreshThemeIcons();
-    connect(navList_, &QListWidget::currentRowChanged, pagesStack_, &QStackedWidget::setCurrentIndex);
+    connect(navList_, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (pagesStack_) pagesStack_->setCurrentIndex(row);
+        if (row == 5) {
+            onRefreshDiagnostics();
+        }
+    });
     navList_->setCurrentRow(0);
 
     bodyLayout->addWidget(navList_);
@@ -1153,12 +1164,18 @@ QWidget* SettingsWindow::createDiagnosticsPage() {
 
     auto* diagBox = new QVBoxLayout();
     diagBox->setSpacing(6);
+    diagnosticsBannerLabel_ = new QLabel(QStringLiteral("Đang kiểm tra trạng thái hệ thống..."), page);
+    diagnosticsBannerLabel_->setWordWrap(true);
+    diagnosticsBannerLabel_->setContentsMargins(10, 6, 10, 6);
+    diagBox->addWidget(diagnosticsBannerLabel_);
+
     diagnosticsOutputEdit_ = new QPlainTextEdit(page);
     diagnosticsOutputEdit_->setReadOnly(true);
+    diagnosticsOutputEdit_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     diagBox->addWidget(diagnosticsOutputEdit_, 1);
 
     auto* botRow = new QHBoxLayout();
-    auto* verLbl = new QLabel(QStringLiteral("<b>VNSnowKey v2.0.4</b> (GPLv3) · Engine: BambooEngine Core (MIT)"), page);
+    auto* verLbl = new QLabel(QStringLiteral("<b>VNSnowKey v3.0.0</b> (GPLv3) · Engine: BambooEngine Core (MIT)"), page);
     auto* refreshDiagBtn = new QPushButton(QStringLiteral("Kiểm tra lại"), page);
     connect(refreshDiagBtn, &QPushButton::clicked, this, &SettingsWindow::onRefreshDiagnostics);
     botRow->addWidget(verLbl, 1);
@@ -1204,7 +1221,7 @@ QWidget* SettingsWindow::createAboutPage() {
     updateBox->setSpacing(8);
 
     auto* updateRow = new QHBoxLayout();
-    versionLabel_ = new QLabel(QStringLiteral("<b>Phiên bản hiện tại:</b> v2.0.4"), page);
+    versionLabel_ = new QLabel(QStringLiteral("<b>Phiên bản hiện tại:</b> v3.0.0"), page);
     checkUpdateBtn_ = new QPushButton(QStringLiteral("Kiểm tra bản cập nhật mới"), page);
     checkUpdateBtn_->setCursor(Qt::PointingHandCursor);
     connect(checkUpdateBtn_, &QPushButton::clicked, this, &SettingsWindow::onCheckUpdateClicked);
@@ -1670,56 +1687,53 @@ void SettingsWindow::onPanicOrResumeClicked() {
 void SettingsWindow::onRefreshDiagnostics() {
     QString report;
     QTextStream ts(&report);
-    ts << "=== CHẨN ĐOÁN HỆ THỐNG VNSNOWKEY (SYSTEM DOCTOR) ===\n\n";
 
-    // 1. Check /dev/uinput
-    int ufd = ::open("/dev/uinput", O_WRONLY | O_NONBLOCK);
-    if (ufd >= 0) {
-        ::close(ufd);
-        ts << "[OK] Quyền ghi /dev/uinput: Đạt (Có thể tạo bàn phím ảo uinput)\n";
-    } else {
-        ts << "[LỖI] Không thể mở /dev/uinput! Chạy lệnh khắc phục:\n"
-           << "      sudo modprobe uinput\n"
-           << "      sudo usermod -aG input $USER\n"
-           << "      sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=misc --subsystem-match=input\n";
-    }
-
-    // 2. Check /dev/input/event*
-    int readableEvents = 0;
-    QDir devInput(QStringLiteral("/dev/input"));
-    for (const QString& entry : devInput.entryList({QStringLiteral("event*")}, QDir::System | QDir::Files)) {
-        const QString fullPath = QStringLiteral("/dev/input/") + entry;
-        int fd = ::open(fullPath.toStdString().c_str(), O_RDONLY | O_NONBLOCK);
-        if (fd >= 0) {
-            ++readableEvents;
-            ::close(fd);
+    QDBusInterface* iface = ensureDbus();
+    if (iface) {
+        QDBusReply<QString> diagReply = iface->call(QStringLiteral("RunDiagnostics"));
+        if (diagReply.isValid() && !diagReply.value().isEmpty()) {
+            ts << diagReply.value() << "\n";
         }
     }
-    if (readableEvents > 0) {
-        ts << "[OK] Quyền đọc /dev/input/event*: Đạt (" << readableEvents << " thiết bị đọc được)\n";
-    } else {
-        ts << "[LỖI] Không thể đọc /dev/input/event*! Hãy thêm user vào nhóm 'input':\n"
-           << "      sudo usermod -aG input $USER && newgrp input\n";
-    }
 
-    // 3. Check XKB Overlay (file + live keymap state)
-    if (XkbOverlay::isOverlayInstalled()) {
-        std::string missing;
-        XkbLiveStatus xkbStatus = XkbOverlay::probeX11KeymapStatus(&missing);
-        if (xkbStatus == XkbLiveStatus::VerifiedActive) {
-            ts << "[OK] XKB 8-Level Vietnamese Overlay: Đã cài đặt và đang có hiệu lực\n";
-        } else if (xkbStatus == XkbLiveStatus::WaylandUnverifiedNoXDisplay) {
+    if (report.isEmpty()) {
+        ts << "=== CHẨN ĐOÁN HỆ THỐNG VNSNOWKEY (SYSTEM DOCTOR) ===\n\n";
+        const bool sysdSockExists = QFileInfo::exists(QStringLiteral("/run/vnsnowkey/sysd.sock"));
+        ts << (sysdSockExists
+                   ? "[OK] Service tách quyền vnsnowkey.service đang chạy (/run/vnsnowkey/sysd.sock)\n"
+                   : "[CHÚ Ý] Chưa thấy /run/vnsnowkey/sysd.sock (hãy bật: sudo systemctl enable --now vnsnowkey.service)\n");
+
+        const int ufd = ::open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+        if (ufd >= 0) {
+            ::close(ufd);
+            ts << "[CẢNH BÁO] User thường vẫn ghi được trực tiếp /dev/uinput (nên nạp lại udev rule mới)\n";
+        } else {
+            ts << "[OK] Cách ly /dev/uinput: App user thường bị chặn ghi trực tiếp\n";
+        }
+
+        int readableEvents = 0;
+        QDir devInput(QStringLiteral("/dev/input"));
+        for (const QString& entry : devInput.entryList({QStringLiteral("event*")}, QDir::System | QDir::Files)) {
+            const QString fullPath = QStringLiteral("/dev/input/") + entry;
+            int fd = ::open(fullPath.toStdString().c_str(), O_RDONLY | O_NONBLOCK);
+            if (fd >= 0) {
+                ++readableEvents;
+                ::close(fd);
+            }
+        }
+        ts << (readableEvents == 0
+                   ? "[OK] Cách ly /dev/input/event*: App user thường bị chặn đọc lén bàn phím\n"
+                   : QStringLiteral("[CẢNH BÁO] App user thường vẫn đọc được %1 node /dev/input/event* (kiểm tra nhóm 'input' hoặc udev rule cũ)\n").arg(readableEvents));
+
+        if (XkbOverlay::isOverlayInstalled()) {
             ts << "[OK] XKB 8-Level Vietnamese Overlay (~/.config/xkb/symbols/us): Đã cài đặt\n";
         } else {
-            ts << "[CHÚ Ý] XKB Overlay đã có file nhưng keymap hiện tại chưa nạp ("
-               << QString::fromStdString(missing) << ") — thử 'vnsnowkey ctl reapply-xkb'\n";
+            ts << "[CHÚ Ý] XKB Overlay chưa được tạo (vnsnowkeyd sẽ tự động cài khi khởi chạy).\n";
         }
-    } else {
-        ts << "[CHÚ Ý] XKB Overlay chưa được tạo (vnsnowkeyd sẽ tự động cài khi khởi chạy).\n";
     }
 
-    // 4. Check Daemon status over D-Bus
-    if (auto* iface = ensureDbus()) {
+    // Check Daemon status over D-Bus
+    if (iface) {
         QDBusReply<QString> statusReply = iface->call(QStringLiteral("GetStatus"));
         if (statusReply.isValid()) {
             ts << "\n=== TRẠNG THÁI DAEMON TRỰC TIẾP (org.vnsnowkey.Daemon) ===\n"
@@ -1759,6 +1773,98 @@ void SettingsWindow::onRefreshDiagnostics() {
     if (diagnosticsOutputEdit_) {
         diagnosticsOutputEdit_->setPlainText(report);
     }
+    applyDiagnosticsHighlighting();
+}
+
+void SettingsWindow::applyDiagnosticsHighlighting() {
+    if (!diagnosticsOutputEdit_) return;
+
+    const bool dark = isDarkTheme();
+    const QString text = diagnosticsOutputEdit_->toPlainText();
+    const DiagnosticsSummary sum = summarizeDiagnosticsText(text.toStdString());
+
+    if (diagnosticsBannerLabel_) {
+        QString bg;
+        QString border;
+        QString fg;
+        QString msg;
+        if (sum.errorCount > 0) {
+            bg = dark ? QStringLiteral("rgba(239, 68, 68, 0.16)") : QStringLiteral("#fef2f2");
+            border = dark ? QStringLiteral("rgba(248, 113, 113, 0.45)") : QStringLiteral("#fca5a5");
+            fg = dark ? QStringLiteral("#fca5a5") : QStringLiteral("#b91c1c");
+            msg = QStringLiteral("✖ Phát hiện %1 lỗi/cảnh báo nghiêm trọng%2 (%3 mục OK)")
+                      .arg(sum.errorCount)
+                      .arg(sum.warningCount > 0
+                               ? QStringLiteral(" và %1 mục chú ý").arg(sum.warningCount)
+                               : QString())
+                      .arg(sum.okCount);
+        } else if (sum.warningCount > 0) {
+            bg = dark ? QStringLiteral("rgba(245, 158, 11, 0.15)") : QStringLiteral("#fffbeb");
+            border = dark ? QStringLiteral("rgba(251, 191, 36, 0.45)") : QStringLiteral("#fcd34d");
+            fg = dark ? QStringLiteral("#fde68a") : QStringLiteral("#92400e");
+            msg = QStringLiteral("⚠ Không có lỗi — có %1 mục cần chú ý (%2 mục OK)")
+                      .arg(sum.warningCount)
+                      .arg(sum.okCount);
+        } else {
+            bg = dark ? QStringLiteral("rgba(34, 197, 94, 0.15)") : QStringLiteral("#f0fdf4");
+            border = dark ? QStringLiteral("rgba(74, 222, 128, 0.45)") : QStringLiteral("#86efac");
+            fg = dark ? QStringLiteral("#bbf7d0") : QStringLiteral("#166534");
+            msg = QStringLiteral("✔ Hệ thống bình thường (%1 mục OK, 0 lỗi)").arg(sum.okCount);
+        }
+        diagnosticsBannerLabel_->setStyleSheet(
+            QStringLiteral("QLabel { background: %1; border: 1px solid %2; border-radius: 6px; "
+                           "color: %3; font-weight: 600; padding: 6px 10px; }")
+                .arg(bg, border, fg));
+        diagnosticsBannerLabel_->setText(msg);
+    }
+
+    QTextDocument* doc = diagnosticsOutputEdit_->document();
+    if (!doc) return;
+
+    const QColor defaultFg = palette().color(QPalette::Text);
+    const QColor headerFg = dark ? QColor(QStringLiteral("#38bdf8")) : QColor(QStringLiteral("#0369a1"));
+    const QColor okFg     = dark ? QColor(QStringLiteral("#4ade80")) : QColor(QStringLiteral("#15803d"));
+    const QColor warnFg   = dark ? QColor(QStringLiteral("#fbbf24")) : QColor(QStringLiteral("#b45309"));
+    const QColor errFg    = dark ? QColor(QStringLiteral("#f87171")) : QColor(QStringLiteral("#dc2626"));
+    const QColor mutedFg  = dark ? QColor(QStringLiteral("#94a3b8")) : QColor(QStringLiteral("#64748b"));
+
+    QTextBlock block = doc->firstBlock();
+    while (block.isValid()) {
+        const std::string lineUtf8 = block.text().toStdString();
+        const DiagSeverity sev = classifyDiagnosticLine(lineUtf8);
+
+        QTextCharFormat fmt;
+        switch (sev) {
+            case DiagSeverity::Header:
+                fmt.setForeground(headerFg);
+                fmt.setFontWeight(QFont::Bold);
+                break;
+            case DiagSeverity::Ok:
+                fmt.setForeground(okFg);
+                fmt.setFontWeight(QFont::DemiBold);
+                break;
+            case DiagSeverity::Warning:
+                fmt.setForeground(warnFg);
+                fmt.setFontWeight(QFont::DemiBold);
+                break;
+            case DiagSeverity::Error:
+                fmt.setForeground(errFg);
+                fmt.setFontWeight(QFont::Bold);
+                break;
+            case DiagSeverity::Muted:
+                fmt.setForeground(mutedFg);
+                break;
+            case DiagSeverity::Normal:
+            default:
+                fmt.setForeground(defaultFg);
+                break;
+        }
+
+        QTextCursor cur(block);
+        cur.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        cur.setCharFormat(fmt);
+        block = block.next();
+    }
 }
 
 void SettingsWindow::onCheckUpdateClicked() {
@@ -1796,7 +1902,7 @@ void SettingsWindow::onCheckUpdateClicked() {
         QJsonObject obj = doc.object();
         QString latestTag = obj.value(QStringLiteral("tag_name")).toString().trimmed();
         QString htmlUrl = obj.value(QStringLiteral("html_url")).toString().trimmed();
-        QString currentVer = QStringLiteral("2.0.4");
+        QString currentVer = QStringLiteral("3.0.0");
 
         if (latestTag.isEmpty()) {
             QMessageBox::information(

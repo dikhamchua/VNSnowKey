@@ -1,8 +1,9 @@
-# VNSnowKey udev rules for Linux Wayland and X11
-# Placed at priority 70 so TAG+="uaccess" is evaluated before systemd's
-# 73-seat-late.rules, granting immediate read/write access on /dev/uinput and
-# /dev/input/event* for the active physical console user as well as members
-# of the 'input' group.
+# VNSnowKey privilege-separated udev rules for Linux Wayland and X11
+# Security policy:
+# - Regular logged-in desktop users and user applications MUST NOT have raw
+#   read/write access to /dev/input/event* (prevents user-space keylogging) or
+#   /dev/uinput (prevents synthetic key injection from arbitrary apps).
+# - Only root and the dedicated 'input' group (including system service user
+#   'vnsnowkey' running vnsnowkey-sysd) may open /dev/uinput and /dev/input/event*.
 
-KERNEL=="uinput", SUBSYSTEM=="misc", MODE="0660", GROUP="input", TAG+="uaccess", OPTIONS+="static_node=uinput"
-KERNEL=="event*", SUBSYSTEM=="input", MODE="0660", GROUP="input", TAG+="uaccess"
+KERNEL=="uinput", SUBSYSTEM=="misc", MODE="0660", GROUP="input", OPTIONS+="static_node=uinput"

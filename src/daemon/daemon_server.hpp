@@ -131,6 +131,7 @@ private:
     QDBusServiceWatcher imBridgeWatcher_;
     QDBusServiceWatcher gnomePanelTrayWatcher_;
     QTimer xkbWatchdogTimer_;
+    QTimer xkbMappingDebounceTimer_;
     std::string lastVerifiedX11Display_;
     std::string lastFocusRawApp_;
     std::string lastFocusEffectiveApp_;

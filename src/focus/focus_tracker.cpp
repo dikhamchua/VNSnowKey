@@ -664,6 +664,11 @@ void FocusTracker::runX11Loop() {
     auto pXNextEvent = reinterpret_cast<int (*)(void*, void*)>(::dlsym(libX11, "XNextEvent"));
     auto pXFlush = reinterpret_cast<int (*)(void*)>(::dlsym(libX11, "XFlush"));
     auto pXSetErrorHandler = reinterpret_cast<int (*(*)(int (*)(void*, void*)))(void*, void*)>(::dlsym(libX11, "XSetErrorHandler"));
+    // libX11 enables XKB inside XOpenDisplay, and the X server stops sending core MappingNotify to
+    // XKB-aware clients. Keymap changes (GNOME Shell restart, gsd-keyboard, setxkbmap, keyboard
+    // hotplug) are only reported as XKB events, and only after XkbSelectEvents.
+    auto pXkbQueryExtension = reinterpret_cast<int (*)(void*, int*, int*, int*, int*, int*)>(::dlsym(libX11, "XkbQueryExtension"));
+    auto pXkbSelectEvents = reinterpret_cast<int (*)(void*, unsigned int, unsigned long, unsigned long)>(::dlsym(libX11, "XkbSelectEvents"));
 
     if (!pXOpenDisplay || !pXCloseDisplay || !pXDefaultRootWindow || !pXConnectionNumber ||
         !pXInternAtom || !pXGetWindowProperty || !pXSelectInput || !pXFree ||
@@ -709,7 +714,17 @@ void FocusTracker::runX11Loop() {
 
         // PropertyChangeMask = (1L << 22)
         pXSelectInput(dpy, root, (1L << 22));
-        pXFlush(dpy);
+        int xkbEventBase = -1;
+        if (pXkbQueryExtension && pXkbSelectEvents) {
+            int opcode = 0, eventBase = 0, errorBase = 0, major = 1, minor = 0;
+            if (pXkbQueryExtension(dpy, &opcode, &eventBase, &errorBase, &major, &minor)) {
+                // XkbNewKeyboardNotifyMask | XkbMapNotifyMask on XkbUseCoreKbd
+                constexpr unsigned long kXkbKeymapEvents = (1UL << 0) | (1UL << 1);
+                if (pXkbSelectEvents(dpy, 0x0100, kXkbKeymapEvents, kXkbKeymapEvents)) {
+                    xkbEventBase = eventBase;
+                }
+            }
+        }
 
         unsigned long lastWin = 0;
         std::string lastClass;
@@ -882,7 +897,7 @@ void FocusTracker::runX11Loop() {
                 pXNextEvent(dpy, &ev);
                 if (ev.type == 28 /*PropertyNotify*/) {
                     queryAndEmitActive();
-                } else if (ev.type == 34 /*MappingNotify*/) {
+                } else if (ev.type == 34 /*MappingNotify*/ || (xkbEventBase >= 0 && ev.type == xkbEventBase)) {
                     sawMappingNotify = true;
                 }
             }

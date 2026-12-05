@@ -121,6 +121,10 @@ DaemonServer::DaemonServer(const std::string& configPath, bool noGrab, QObject* 
     sysdClient_.setOnLanguageToggled(invokeToggle);
 
     connect(&xkbWatchdogTimer_, &QTimer::timeout, this, &DaemonServer::onXkbWatchdogTimer);
+    // One keymap change emits an XKB event per device; probe the live keymap (xkbcomp) once per burst.
+    xkbMappingDebounceTimer_.setSingleShot(true);
+    xkbMappingDebounceTimer_.setInterval(300);
+    connect(&xkbMappingDebounceTimer_, &QTimer::timeout, this, [this]() { runXkbWatchdogCheck(true); });
 
     auto invokePanic = [this]() {
         QMetaObject::invokeMethod(this, [this]() {
@@ -403,6 +407,7 @@ bool DaemonServer::start(std::string* errorMsg) {
 void DaemonServer::stop() {
     sysdReconnectTimer_.stop();
     xkbWatchdogTimer_.stop();
+    xkbMappingDebounceTimer_.stop();
     if (sysSleepConnected_) {
         QDBusConnection::systemBus().disconnect(
             QStringLiteral("org.freedesktop.login1"),
@@ -741,7 +746,7 @@ void DaemonServer::onKeyboardHotplug() {
 
 void DaemonServer::onXkbMappingChanged() {
     if (!xwayland_env::isIsolatedTestEnv()) {
-        runXkbWatchdogCheck(true);
+        xkbMappingDebounceTimer_.start();
     }
 }
 
